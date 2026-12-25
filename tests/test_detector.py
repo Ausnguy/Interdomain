@@ -210,7 +210,7 @@ def test_the_timeline_is_bounded(detector):
         everyone(detector, at + 5, withdraw=OWNED[:1])
     event = detector.open[("visibility_loss", OWNER)]
     assert len(event.timeline) <= detector.settings.max_timeline
-    assert event.timeline[0]["text"].startswith("20 prefixes lost")
+    assert event.timeline[1]["text"].startswith("20 prefixes lost")
 
 
 def test_garbage_does_not_raise(detector):

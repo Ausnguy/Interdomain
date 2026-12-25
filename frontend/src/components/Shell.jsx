@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useApi } from '../api.js'
 import { duration } from '../format.js'
@@ -18,9 +18,18 @@ function Freshness() {
   return <p className="fresh" data-state={error ? 'offline' : data.state} role="status">{text}</p>
 }
 
+const DARK = '(prefers-color-scheme: dark)'
+
+function watchSystem(notify) {
+  const query = matchMedia(DARK)
+  query.addEventListener('change', notify)
+  return () => query.removeEventListener('change', notify)
+}
+
 function Theme() {
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme ?? '')
-  const dark = theme ? theme === 'night' : matchMedia('(prefers-color-scheme: dark)').matches
+  const system = useSyncExternalStore(watchSystem, () => matchMedia(DARK).matches)
+  const dark = theme ? theme === 'night' : system
 
   const flip = () => {
     const next = dark ? 'day' : 'night'
@@ -34,7 +43,7 @@ function Theme() {
     dispatchEvent(new Event('themechange'))
   }
 
-  return <button type="button" className="quiet" onClick={flip}>{dark ? 'Day' : 'Night'}</button>
+  return <button type="button" className="quiet theme" onClick={flip}>{dark ? 'Day' : 'Night'}</button>
 }
 
 export function Shell() {

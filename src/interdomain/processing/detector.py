@@ -402,6 +402,7 @@ class Detector:
                 updated=self.now,
                 prefixes_usual=max(self.usual_count.get(asn, 0), len(lost)),
             )
+            event.timeline.append({"at": _iso(event.started), "text": "First withdrawals."})
             self.open[key] = event
             change = "opened"
         else:
@@ -513,6 +514,7 @@ class Detector:
                 path=candidate.path,
                 prefixes_usual=self.usual_count.get(expected, 0),
             )
+            event.timeline.append({"at": _iso(candidate.first), "text": "First announcement."})
             self.open[key] = event
             change = "opened"
 
