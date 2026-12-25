@@ -261,6 +261,51 @@ def withdrawals(
     ]
 
 
+@app.get("/alerts/recent")
+def recent_alerts(
+    limit: int = Query(default=25, ge=1, le=200),
+    kind: str | None = Query(default=None, pattern="^(moas|origin_change)$"),
+):
+    query = """
+        SELECT
+            id,
+            detected_at,
+            observed_at,
+            kind,
+            prefix::text,
+            new_origin,
+            known_origins,
+            collector,
+            peer_asn,
+            as_path
+        FROM bgp_alerts
+        WHERE %s::text IS NULL OR kind = %s
+        ORDER BY detected_at DESC
+        LIMIT %s;
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (kind, kind, limit))
+            rows = cur.fetchall()
+
+    return [
+        {
+            "id": row[0],
+            "detected_at": row[1],
+            "observed_at": row[2],
+            "kind": row[3],
+            "prefix": row[4],
+            "new_origin": row[5],
+            "known_origins": row[6],
+            "collector": row[7],
+            "peer_asn": row[8],
+            "as_path": row[9],
+        }
+        for row in rows
+    ]
+
+
 @app.get("/asns/active")
 def active_asns(
     limit: int = Query(default=10, ge=1, le=100)
