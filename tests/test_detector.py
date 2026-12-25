@@ -328,7 +328,7 @@ def test_recovery_is_seen_after_the_baseline_forgot(detector):
 
 def test_a_clock_in_the_future_changes_nothing():
     routes = {prefix: {OWNER: PEERS} for prefix in OWNED}
-    detector = Detector(Reference(routes), Settings(warmup=0), wall_clock=lambda: T0 + 200)
+    detector = Detector(Reference(routes), Settings(warmup=0), wall_clock=lambda: T0 + 140)
     detector.process(update(0, T0))
     detector.process(update(1, T0 + 86400))
     assert detector.now == T0
@@ -383,3 +383,77 @@ def test_a_lost_connection_is_not_news_about_routes(detector):
     assert not [c for _, c in quiet(detector, 142, 300) if c == "closed"]
     everyone(detector, T0 + 301, announce=OWNED[:1])
     assert only(detector.tick())[1] == "closed"
+
+
+def fresh(routes, at, networks=None):
+    return Reference(routes, networks or {}, Rpki(), at)
+
+
+def test_a_new_baseline_does_not_turn_old_withdrawals_into_an_outage():
+    detector = Detector(fresh({OWNED[0]: {OWNER: PEERS * 2}}, T0), Settings(warmup=0))
+    detector.process(update(0, T0))
+    everyone(detector, T0 + 1, withdraw=OWNED[:1])  # half of them, for good
+    assert quiet(detector, 5, 200) == []
+    detector.set_reference(fresh({OWNED[0]: {OWNER: PEERS}}, T0 + 150))
+    detector.process(update(150, T0 + 201, withdraw=OWNED[:1]))
+    assert quiet(detector, 205, 500) == []
+    assert len(detector.withdrawn[OWNED[0]]) == 1
+
+
+def test_a_new_baseline_frees_what_left_for_good(detector):
+    everyone(detector, T0 + 1, withdraw=OWNED[:5])
+    quiet(detector, 5, 22_000)  # long enough to give up on them
+    detector.set_reference(fresh({p: {OWNER: PEERS} for p in OWNED[5:]}, T0 + 21_000))
+    assert not detector.withdrawn and not detector.losses
+
+
+def test_an_origin_the_new_baseline_accepts_is_settled_not_reverted(detector):
+    everyone(detector, T0 + 1, announce=["10.0.1.0/24"], origin=OTHER)
+    assert only(detector.tick())[1] == "opened"
+    detector.set_reference(fresh({"10.0.1.0/24": {OTHER: PEERS}}, T0 + 5))
+    everyone(detector, T0 + 6, announce=["10.0.1.0/24"], origin=OTHER)
+    event, change = only(detector.tick())
+    assert change == "closed" and event.outcome == "settled"
+
+
+def test_a_settled_origin_stays_settled_with_an_old_baseline(detector):
+    everyone(detector, T0 + 1, announce=["10.0.1.0/24"], origin=OTHER)
+    assert [c for _, c in detector.tick() + quiet(detector, 5, 22_000)] == ["opened", "closed"]
+    detector.set_reference(fresh({"10.0.1.0/24": {OWNER: PEERS}}, T0))
+    everyone(detector, T0 + 22_001, announce=["10.0.1.0/24"], origin=OTHER)
+    assert detector.tick() == []
+
+
+def test_our_own_gap_message_does_not_move_the_clock(detector):
+    everyone(detector, T0 + 1, withdraw=OWNED[:1])
+    assert only(quiet(detector, 5, 140))[1] == "opened"
+    # The feed runs a minute late, our clock does not.
+    detector.process({"type": "INTERDOMAIN_GAP", "timestamp": T0 + 200, "hosts": ["rrc09.ripe.net"]})
+    assert detector.now < T0 + 140 and quiet(detector, 141, 200) == []
+
+
+def test_a_loss_can_close_with_few_voters_left():
+    detector = Detector(fresh({OWNED[0]: {OWNER: 60}}, T0), Settings(warmup=0))
+    detector.process(update(0, T0))
+    everyone(detector, T0 + 1, peers=range(60), withdraw=OWNED[:1])
+    assert only(quiet(detector, 5, 140))[1] == "opened"
+    detector.process({"type": "INTERDOMAIN_GAP", "timestamp": T0 + 141, "hosts": ["rrc00.ripe.net"]})
+    everyone(detector, T0 + 145, peers=[p for p in range(60) if p % 5], announce=OWNED[:1])
+    assert only(detector.tick())[1] == "closed"
+
+
+def test_the_owner_is_known_while_its_block_is_down(slow_start):
+    quiet(slow_start, 5, 930)
+    everyone(slow_start, T0 + 931, withdraw=["10.20.0.0/22"])
+    slow_start.tick()
+    everyone(slow_start, T0 + 935, announce=["10.20.1.0/24"], origin=OTHER)
+    assert [e.kind for e, _ in slow_start.tick()] == ["origin_change"]
+
+
+def test_nothing_is_left_behind(detector):
+    everyone(detector, T0 + 1, announce=["10.0.1.0/24"], origin=OTHER)
+    everyone(detector, T0 + 1, withdraw=OWNED[2:4])
+    quiet(detector, 5, 140)
+    everyone(detector, T0 + 145, announce=OWNED[1:4])
+    detector.tick()
+    assert not (detector.open or detector.withdrawn or detector.losses or detector.loss_event or detector.foreign or detector.sample_path)

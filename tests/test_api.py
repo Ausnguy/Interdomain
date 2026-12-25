@@ -317,6 +317,19 @@ def test_live_events_arrive_filtered(client, owner):
         assert events_from(socket, 1)[0]["event"] == wanted
 
 
+def test_a_prefix_filter_sees_prefixes_the_body_leaves_out(client, owner):
+    event = body(prefixes=["198.51.100.0/24"], prefix_count=80)
+    everything = [f"10.77.{n}.0/24" for n in range(80)]
+    with client.websocket_connect("/v1/stream?prefix=10.77.79.0/24") as socket:
+        socket.receive_json()
+        wait_for(lambda: client.app.state.hub.clients)
+        store_changes(owner, [(event, everything, "opened", None)])
+        first = events_from(socket, 1)[0]
+        assert first["event"]["id"] == event["id"]
+    with client.websocket_connect(f"/v1/stream?prefix=10.77.79.0/24&after={first['seq'] - 1}") as socket:
+        assert events_from(socket, 1)[0]["seq"] == first["seq"]
+
+
 def test_resume_has_no_gap_and_no_repeat(client, owner):
     asn = {"asn": 556, "name": "Resume", "country": "US"}
     before = store(owner, body(network=asn))
@@ -403,7 +416,7 @@ def test_the_newest_seq_is_never_announced_before_it_is_queued(client):
         try:
             hub._read = before + 1  # the thread has fetched it, the loop has not run yet
             assert hub.latest_seq == before
-            hub._events([(before + 1, "opened", body())])
+            hub._events([(before + 1, "opened", body(), ["192.0.2.0/24"])])
             assert hub.latest_seq == before + 1 and reader.queue.qsize() == 1
         finally:
             hub.clients.discard(reader)
@@ -431,7 +444,7 @@ def test_a_slow_reader_is_dropped_not_buffered(client):
         slow = Client(asyncio.Queue(2), Filter())
         hub.clients.add(slow)
         try:
-            hub._events([(n, "opened", body()) for n in range(5)])
+            hub._events([(n, "opened", body(), ["192.0.2.0/24"]) for n in range(5)])
             assert slow.verdict[0] == 1013 and slow.queue.qsize() == 2
         finally:
             hub.clients.discard(slow)
@@ -440,11 +453,12 @@ def test_a_slow_reader_is_dropped_not_buffered(client):
 
 
 def test_a_restarted_detector_closes_what_it_forgot(owner):
-    event = body()
+    event = body(started_at="2026-01-01T00:00:00Z")
     store(owner, event)
     assert interrupt_open_events(owner) >= 1
     stored = owner.execute("SELECT body FROM events WHERE id = %s", (event["id"],)).fetchone()[0]
     assert stored["status"] == "closed" and stored["outcome"] == "interrupted"
+    assert stored["duration_seconds"] > 86400
     assert interrupt_open_events(owner) == 0
 
 

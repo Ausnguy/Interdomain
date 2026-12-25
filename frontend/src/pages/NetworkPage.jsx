@@ -49,7 +49,7 @@ export function NetworkPage() {
   if (error && !network) return <div className="page"><Problem error={error} retry={reload} /></div>
   if (!network) return <div className="page"><Loading what="Looking it up" /></div>
 
-  const open = log.data?.events.filter((event) => event.status === 'open' && event.kind !== 'origin_change') ?? []
+  const open = log.data?.events.filter((event) => event.status === 'open') ?? []
   const last = log.data?.events[0]
   const most = Math.max(1, ...network.prefixes.map((p) => p.peers_usual))
   const isPinned = pinned?.asn === number

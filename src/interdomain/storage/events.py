@@ -92,7 +92,14 @@ def interrupt_open_events(conn: psycopg.Connection) -> int:
     changes = []
 
     for body, prefixes in rows:
-        body.update(status="closed", outcome="interrupted", ended_at=now, updated_at=now)
+        lasted = datetime.fromisoformat(now) - datetime.fromisoformat(body["started_at"])
+        body.update(
+            status="closed",
+            outcome="interrupted",
+            ended_at=now,
+            updated_at=now,
+            duration_seconds=int(lasted.total_seconds()),
+        )
         body["timeline"].append({"at": now, "text": "Our detector restarted and lost track of this one."})
         changes.append((body, prefixes, "closed", None))
 

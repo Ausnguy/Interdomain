@@ -42,7 +42,8 @@ flowchart LR
 - **The detector keeps only what is broken.** Its state is "who has withdrawn
   what", compared with RIPE's published normal, so it needs no table dump and
   can judge minutes after starting. It uses about 1.3 GB, nearly all of it the
-  baseline, and a few percent of one core.
+  baseline (twice that for a moment every eight hours), and a few percent of
+  one core.
 - **The feed is a log.** Every change to an event is a row with a sequence
   number, written in one transaction with the event. Clients resume from a
   number, and are told if they were away longer than the log reaches.

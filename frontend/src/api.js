@@ -43,10 +43,13 @@ export function useApi(path, every = 0) {
     if (!path) return
     const abort = new AbortController()
     let timer
+    let first = true
 
     const load = async () => {
       clearTimeout(timer)
-      if (!document.hidden) {
+      // A page opened in a background tab still has to load once.
+      if (first || !document.hidden) {
+        first = false
         try {
           const data = await request(path, { signal: abort.signal })
           setState({ path, data, error: null })

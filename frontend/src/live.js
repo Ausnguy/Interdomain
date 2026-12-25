@@ -24,6 +24,7 @@ export function useFeed(query, onMessage, enabled = true) {
         url.searchParams.delete('last')
         url.searchParams.set('after', last)
       }
+      const replaying = url.searchParams.has('after') || url.searchParams.has('last')
       socket = new WebSocket(url)
 
       const alive = () => {
@@ -33,14 +34,16 @@ export function useFeed(query, onMessage, enabled = true) {
       }
 
       socket.onopen = () => {
-        failures = 0
         setState('open')
         alive()
       }
       socket.onmessage = ({ data }) => {
         alive()
         const message = JSON.parse(data)
-        if (message.seq) last = Math.max(last ?? 0, message.seq)
+        // A refusal also opens first, so only a hello means it worked.
+        if (message.type === 'hello') failures = 0
+        // While a replay is still coming, hello's number is not ours yet.
+        if (message.seq && !(message.type === 'hello' && replaying)) last = Math.max(last ?? 0, message.seq)
         receive(message)
       }
       socket.onclose = () => {

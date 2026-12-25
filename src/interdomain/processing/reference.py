@@ -5,7 +5,7 @@
 - Validated RPKI payloads (VRPs): which AS is authorised to originate what.
 - RIPE's AS name list.
 
-Parsing is pure; downloading and caching live in fetch_reference().
+Parsing is pure; downloading and reading files are at the end.
 """
 
 import gzip
@@ -16,6 +16,7 @@ import re
 import time
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -48,6 +49,18 @@ def parse_ris_whois(lines: Iterable[str]) -> dict[str, dict[int, int]]:
             entry[int(parts[0])] = int(parts[2])
 
     return routes
+
+
+def parse_built_at(lines: Iterable[str]) -> float | None:
+    """From the dump's own header: "generated at Fri Dec 25 07:59:22 UTC 2026"."""
+    for line in lines:
+        match = re.search(r"generated at \w+ (\w+ +\d+ [\d:]+) UTC (\d{4})", line)
+
+        if match:
+            made = datetime.strptime(" ".join(match.group(1).split()) + " " + match.group(2), "%b %d %H:%M:%S %Y")
+            return made.replace(tzinfo=timezone.utc).timestamp()
+
+    return None
 
 
 @dataclass(slots=True, frozen=True)
@@ -155,7 +168,8 @@ class Reference:
     routes: dict[str, dict[int, int]] = field(default_factory=dict)
     networks: dict[int, Network] = field(default_factory=dict)
     rpki: Rpki = field(default_factory=Rpki)
-    loaded_at: float = 0.0
+    # When RIPE made the older of the two route files.
+    built_at: float = 0.0
 
 
 def _download(url: str, target: Path) -> None:
@@ -175,10 +189,11 @@ def _download(url: str, target: Path) -> None:
     os.replace(temporary, target)
 
 
-def fetch_reference(cache_dir: Path) -> Reference:
-    """Download what is stale, then parse. A failed download falls back to
-    the cached copy; with no copy at all the error is raised."""
+def download_stale(cache_dir: Path) -> bool:
+    """Download the files that are missing or too old. True when any of them
+    is new. A failed download is only an error when there is no copy to use."""
     cache_dir.mkdir(parents=True, exist_ok=True)
+    changed = False
 
     for name, url in SOURCES.items():
         path = cache_dir / name
@@ -188,15 +203,24 @@ def fetch_reference(cache_dir: Path) -> Reference:
 
         try:
             _download(url, path)
+            changed = True
         except Exception as exc:
             if not path.exists():
                 raise
             print(f"Could not refresh {name} ({exc}); using the cached copy")
 
+    return changed
+
+
+def load_reference(cache_dir: Path) -> Reference:
     routes: dict[str, dict[int, int]] = {}
+    built: list[float] = []
 
     for name in ("ris4.gz", "ris6.gz"):
         with gzip.open(cache_dir / name, "rt", encoding="utf-8", errors="replace") as lines:
+            head = [next(lines, "") for _ in range(20)]
+            built.append(parse_built_at(head) or (cache_dir / name).stat().st_mtime)
+            routes.update(parse_ris_whois(head))
             routes.update(parse_ris_whois(lines))
 
     with open(cache_dir / "asn.txt", encoding="utf-8", errors="replace") as lines:
@@ -211,4 +235,4 @@ def fetch_reference(cache_dir: Path) -> Reference:
             f"{len(routes):,} prefixes, {len(networks):,} networks, {len(rpki.roas):,} ROAs"
         )
 
-    return Reference(routes, networks, rpki, time.time())
+    return Reference(routes, networks, rpki, min(built))

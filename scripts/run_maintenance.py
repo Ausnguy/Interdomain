@@ -16,6 +16,7 @@ from interdomain.config import (
     ROLLUP_RETENTION_DAYS,
 )
 
+from interdomain.shutdown import stop_on_sigterm
 from interdomain.storage.postgres import (
     connect,
     delete_minute_stats_older_than,
@@ -73,6 +74,7 @@ def run_retention(conn) -> None:
 
 
 def main():
+    stop_on_sigterm()
     print(
         f"Maintenance: prefix counts every {PREFIX_COUNTS_INTERVAL_SECONDS}s; "
         f"raw events kept {RAW_RETENTION_HOURS:g} h, "

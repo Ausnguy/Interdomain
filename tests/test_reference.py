@@ -1,6 +1,6 @@
 import pytest
 
-from interdomain.processing.reference import Rpki, parse_as_names, parse_ris_whois
+from interdomain.processing.reference import Rpki, parse_as_names, parse_built_at, parse_ris_whois
 
 
 def test_ris_whois_keeps_every_origin_and_skips_the_rest():
@@ -52,3 +52,8 @@ def rpki():
 )
 def test_route_origin_validation(rpki, prefix, origin, state):
     assert rpki.validate(prefix, origin)[0] == state
+
+
+def test_the_dump_says_when_it_was_made():
+    assert parse_built_at(["% \n", "% This file was generated at Fri Dec 25 07:59:22 UTC 2026.\n"]) == 1798185562
+    assert parse_built_at(["% nothing\n"]) is None

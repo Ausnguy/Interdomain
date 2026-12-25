@@ -22,7 +22,7 @@ from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_val
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from interdomain.api import cards, queries
-from interdomain.api.feed import Client, Filter, Hub, clean_prefix, event_message
+from interdomain.api.feed import LOG_ROWS, Client, Filter, Hub, clean_prefix, event_message, parse_networks
 from interdomain.api.keys import ApiKey, KeyStore
 from interdomain.api.limits import ConnectionLimiter, RateLimiter, client_bucket, client_site
 from interdomain.api.settings import ApiSettings
@@ -489,10 +489,10 @@ def _routes(app: FastAPI) -> None:
 
         return wanted, after, params.get("pulse") in ("1", "true")
 
-    def replay_page(after: int, up_to: int) -> list[tuple[int, str, dict]]:
+    def replay_page(after: int, up_to: int) -> list[tuple[int, str, dict, list[str]]]:
         with app.state.pool.connection() as conn:
             return conn.execute(
-                "SELECT seq, change, body FROM event_log WHERE seq > %s AND seq <= %s ORDER BY seq LIMIT %s",
+                LOG_ROWS + "WHERE log.seq > %s AND log.seq <= %s ORDER BY log.seq LIMIT %s",
                 (after, up_to, settings.replay_page),
             ).fetchall()
 
@@ -537,8 +537,8 @@ def _routes(app: FastAPI) -> None:
                 while after < sent and client.verdict is None:
                     page = await asyncio.to_thread(replay_page, after, sent)
 
-                    for seq, change, body in page:
-                        if client.filter.matches(body):
+                    for seq, change, body, prefixes in page:
+                        if client.filter.matches(body, parse_networks(prefixes)):
                             yield json.dumps(event_message(seq, change, body))
 
                     if len(page) < settings.replay_page:

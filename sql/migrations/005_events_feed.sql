@@ -27,7 +27,6 @@ CREATE INDEX idx_events_started ON events (started_at DESC, id DESC);
 CREATE INDEX idx_events_asn ON events (asn, started_at DESC);
 CREATE INDEX idx_events_other_asn ON events (other_asn, started_at DESC) WHERE other_asn IS NOT NULL;
 CREATE INDEX idx_events_open ON events (is_open) WHERE is_open;
-CREATE INDEX idx_events_prefixes ON events USING GIN (prefixes);
 
 -- One row per message on the feed. seq is what clients resume from.
 CREATE TABLE event_log (

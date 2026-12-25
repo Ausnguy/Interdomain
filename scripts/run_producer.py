@@ -20,6 +20,7 @@ sys.path.insert(
 from interdomain.config import RIPE_CONNECTIONS
 from interdomain.ingestion.backoff import backoff_delay
 from interdomain.ingestion.ripe_client import RipeRisClient, list_hosts, split_hosts
+from interdomain.shutdown import stop_on_sigterm
 from interdomain.streaming.kafka import (
     DeliveryStats,
     create_producer,
@@ -38,12 +39,12 @@ def gap_message(hosts: list[str], now: float) -> dict:
 def listen(hosts: list[str]) -> None:
     """One connection, in its own process: four of them in threads spend most
     of their time waiting for each other."""
+    stop_on_sigterm()
     client = RipeRisClient(hosts)
     producer = create_producer()
     stats = DeliveryStats()
     name = ", ".join(host.partition(".")[0] for host in hosts)
     failures = 0
-    connected_before = False
     reported_at = time.monotonic()
     reported = 0
 
@@ -51,10 +52,9 @@ def listen(hosts: list[str]) -> None:
         try:
             client.connect()
 
-            if connected_before:
-                produce_bgp_event(producer, gap_message(hosts, time.time()), on_delivery=stats.on_delivery)
-
-            connected_before = True
+            # After every connect, the first included: this process may be the
+            # quick replacement of one that died.
+            produce_bgp_event(producer, gap_message(hosts, time.time()), on_delivery=stats.on_delivery)
             print(f"Listening to {name}")
 
             for event in client.messages():
@@ -101,6 +101,7 @@ def wait_for_hosts() -> list[str]:
 
 
 def main():
+    stop_on_sigterm()
     groups = split_hosts(wait_for_hosts(), RIPE_CONNECTIONS)
     workers = [multiprocessing.Process(target=listen, args=(group,), daemon=True) for group in groups]
 
@@ -117,7 +118,10 @@ def main():
 
     except KeyboardInterrupt:
         for worker in workers:
-            worker.join(timeout=15)
+            worker.terminate()  # SIGTERM: each one flushes what it still holds
+
+        for worker in workers:
+            worker.join(timeout=8)
 
 
 if __name__ == "__main__":

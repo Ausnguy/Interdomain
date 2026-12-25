@@ -78,8 +78,8 @@ function YourNetwork() {
   const pinned = usePinned()
   const now = useNow()
   const { data: guess } = useApi(pinned ? null : '/v1/me/network')
-  const { data } = useApi(pinned ? `/v1/events?asn=${pinned.asn}&limit=1` : null, 30_000)
-  const last = data?.events[0]
+  const { data } = useApi(pinned ? `/v1/events?asn=${pinned.asn}&limit=30` : null, 30_000)
+  const last = data?.events.find((event) => event.status === 'open') ?? data?.events[0]
 
   if (pinned) {
     return (
@@ -141,7 +141,9 @@ export function Home() {
         }
       })
     } else if (message.type === 'event') {
-      setArrived((old) => [message, ...old.filter((m) => m.event.id !== message.event.id)].slice(0, 200))
+      setArrived((old) => [message, ...old.filter((m) => m.event.id !== message.event.id)]
+        // Rows on screen take their news from here, so keep far more than fit.
+        .slice(0, 3000))
     }
   }, [])
   const feed = useFeed('?pulse=1', onMessage)
@@ -154,7 +156,9 @@ export function Home() {
     const latest = new Map(arrived.map((m) => [m.event.id, m.event]))
     const base = [...(log.data?.events ?? []), ...(more.key === path ? more.pages : [])]
     const known = new Set(base.map((e) => e.id))
-    const fresh = [...latest.values()].filter((e) => !known.has(e.id) && wanted(e))
+    // News about something older than the list reaches is not a new event.
+    const reach = base.length && (more.key === path && more.pages.length ? more.cursor : log.data?.next_cursor) ? base.at(-1).started_at : ''
+    const fresh = [...latest.values()].filter((e) => !known.has(e.id) && e.started_at >= reach && wanted(e))
     return {
       rows: [...fresh.filter((e) => admitted.has(e.id)), ...base.map((e) => latest.get(e.id) ?? e)].sort((a, b) => b.started_at.localeCompare(a.started_at)),
       waiting: fresh.filter((e) => !admitted.has(e.id)),
@@ -244,7 +248,7 @@ export function Home() {
           <section className="card" aria-labelledby="take">
             <h2 id="take">Get this as a feed</h2>
             <p>The same events, pushed the second we know. No account needed.</p>
-            <Code label="Command to follow the feed">{`curl -N ${location.origin}/v1/sse?last=5`}</Code>
+            <Code label="Command to follow the feed">{`curl -N "${location.origin}/v1/sse?last=5"`}</Code>
             <p className="card-actions"><Link to="/feed">Filter it, or use a websocket</Link></p>
           </section>
         </aside>

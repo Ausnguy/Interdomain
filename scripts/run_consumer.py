@@ -20,6 +20,7 @@ from interdomain.config import (
 
 from interdomain.processing.rollups import PrefixActivityTracker
 
+from interdomain.shutdown import stop_on_sigterm
 from interdomain.storage.postgres import (
     connect,
     ensure_partitions,
@@ -113,6 +114,7 @@ def current_lag(consumer) -> int | None:
 
 
 def main():
+    stop_on_sigterm()
     db = Database()
     tracker = PrefixActivityTracker()
 

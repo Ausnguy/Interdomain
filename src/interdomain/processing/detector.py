@@ -32,8 +32,9 @@ class Settings:
     warmup: float = 900
     # The feed never pauses this long by itself; if it does, we were cut off.
     feed_gap: float = 20
-    # A message from further ahead than this has a broken clock.
-    max_future: float = 120
+    # A message from further ahead than this has a broken clock. Has to stay
+    # below feed_gap, or one fast clock would look like a hole in the feed.
+    max_future: float = 15
 
     # visibility_loss. A prefix counts as gone when this share of its usual
     # vantage points has withdrawn it, and stays gone that long (path hunting
@@ -196,11 +197,11 @@ class Detector:
         # prefix -> {vantage point: (unusual origin it says, since when)}.
         self.foreign: dict[str, dict[str, tuple[int, float]]] = {}
         self.foreign_dirty: set[str] = set()
-        self.sample_path: dict[tuple[str, int], list[int]] = {}
+        self.sample_path: dict[str, dict[int, list[int]]] = {}
         # Who a prefix outside the baseline belongs to, worked out once.
         self.owner_cache: dict[str, int | None] = {}
         # Changes that lasted long enough to be the new normal.
-        self.adopted: set[tuple[str, int]] = set()
+        self.adopted: dict[tuple[str, int], float] = {}
 
         self.flaps: dict[str, dict[str, int]] = {}
         self.flap_started = 0.0
@@ -209,7 +210,8 @@ class Detector:
         self.by_key: dict[tuple, Event] = {}
         self.closed_recently: dict[tuple, Event] = {}
         self.changed: dict[str, tuple[Event, str]] = {}
-        self.pending: list[tuple[Event, str]] = []
+        # Events to close at the next tick: (event, outcome, note).
+        self.pending: list[tuple[Event, str, str]] = []
         self.set_reference(reference)
 
     # -- reference ---------------------------------------------------------
@@ -218,13 +220,62 @@ class Detector:
         self.reference = reference
         self.routes = reference.routes
         self.owner_cache.clear()
-        self.adopted.clear()
         self.usual_count: Counter[int] = Counter()
 
         for origins in reference.routes.values():
             for asn, peers in origins.items():
                 if peers >= self.settings.min_usual_peers:
                     self.usual_count[asn] += 1
+
+        self._settle_with_reference()
+
+    def _settle_with_reference(self) -> None:
+        """A newer baseline already includes what happened before it was made.
+        Counting that again would turn old news into new outages."""
+        made = self.reference.built_at
+
+        for prefix in list(self.withdrawn):
+            if prefix in self.loss_event:
+                continue  # still being told; it knows what was normal before
+
+            peers = {peer: at for peer, at in self.withdrawn[prefix].items() if at >= made}
+            self.losses.pop(prefix, None)
+
+            if peers:
+                self.withdrawn[prefix] = peers
+                self.dirty.add(prefix)
+            else:
+                del self.withdrawn[prefix]
+                self.dirty.discard(prefix)
+
+        for prefix in list(self.losses):
+            if prefix not in self.withdrawn and prefix not in self.loss_event:
+                del self.losses[prefix]
+
+        def is_normal_now(prefix: str, origin: int) -> bool:
+            origins = self.routes.get(prefix)
+            return origins is not None and self._is_usual_origin(origins, origin)
+
+        for event in self.open.values():
+            if event.kind == "origin_change" and event.open_prefixes:
+                event.open_prefixes = {p for p in event.open_prefixes if not is_normal_now(p, event.other_asn)}
+
+                if not event.open_prefixes:
+                    self.pending.append((event, "settled", "RIPE's latest snapshot has it as normal."))
+
+        for prefix, claims in list(self.foreign.items()):
+            kept = {peer: said for peer, said in claims.items() if not is_normal_now(prefix, said[0])}
+
+            if kept:
+                self.foreign[prefix] = kept
+            else:
+                del self.foreign[prefix]
+                self.sample_path.pop(prefix, None)
+
+        week = 7 * 86400
+        self.adopted = {
+            key: at for key, at in self.adopted.items() if not is_normal_now(*key) and self.now - at < week
+        }
 
     def _usual(self, prefix: str) -> tuple[int, int] | None:
         """(main origin, number of vantage points that normally carry it)."""
@@ -244,7 +295,7 @@ class Detector:
         # A handful of stray peers must not make an origin look established.
         return seen >= self.settings.usual_origin_peers or seen >= self.settings.usual_origin_share * sum(origins.values())
 
-    def covering(self, prefix: str) -> tuple[str, int] | None:
+    def covering(self, prefix: str, even_if_lost: bool = False) -> tuple[str, int] | None:
         """The closest broader route that is normally well carried and isn't
         gone itself, with its origin. Default routes don't count."""
         network = ipaddress.ip_network(prefix)
@@ -253,7 +304,7 @@ class Detector:
             wider = str(network.supernet(new_prefix=length))
             usual = self._usual(wider)
 
-            if usual and usual[1] >= self.settings.min_usual_peers and wider not in self.losses:
+            if usual and usual[1] >= self.settings.min_usual_peers and (even_if_lost or wider not in self.losses):
                 return wider, usual[0]
 
         return None
@@ -266,7 +317,8 @@ class Detector:
             return usual[0]
 
         if prefix not in self.owner_cache:
-            covering = self.covering(prefix)
+            # Space keeps its owner while the owner's route is down.
+            covering = self.covering(prefix, even_if_lost=True)
             # Failing a broader route, ask who RPKI says may use the space.
             authorised = [asn for asn, _ in self.reference.rpki.covering(prefix) if asn]
             self.owner_cache[prefix] = covering[1] if covering else authorised[0] if authorised else None
@@ -276,6 +328,13 @@ class Detector:
     # -- hot path ----------------------------------------------------------
 
     def process(self, message: dict[str, Any]) -> None:
+        if message.get("type") == "INTERDOMAIN_GAP":
+            # From our own producer: it was not listening to these for a while.
+            # Its clock is ours, not the feed's, so it must not move time.
+            hosts = set(message.get("hosts") or ())
+            self._forget_peers({p for p in self.peer_asn if p.partition(" ")[0] in hosts})
+            return
+
         now = float(message.get("timestamp") or 0)
 
         if self.wall_clock is not None and now > self.wall_clock() + self.settings.max_future:
@@ -299,12 +358,6 @@ class Detector:
             # any particular prefix any more.
             if message.get("state") == "down" and self.peer_asn.pop(peer, None) is not None:
                 self._forget_peers({peer})
-            return
-
-        if message.get("type") == "INTERDOMAIN_GAP":
-            # From our own producer: it lost the connection for these.
-            hosts = set(message.get("hosts") or ())
-            self._forget_peers({p for p in self.peer_asn if p.partition(" ")[0] in hosts})
             return
 
         self.tick_peers.add(peer)
@@ -384,8 +437,10 @@ class Detector:
                 claims[peer] = (origin, now)
                 self.foreign_dirty.add(prefix)
 
-                if (prefix, origin) not in self.sample_path:
-                    self.sample_path[(prefix, origin)] = flatten_path(message.get("path")) or []
+                paths = self.sample_path.setdefault(prefix, {})
+
+                if origin not in paths:
+                    paths[origin] = flatten_path(message.get("path")) or []
 
     def _feed_gap(self, now: float) -> None:
         """We were blind for a while, so what we think is withdrawn may have
@@ -402,7 +457,7 @@ class Detector:
 
         for event in self.open.values():
             if event.kind != "flapping":
-                self.pending.append((event, f"Our feed dropped for {gap:.0f}s, so we lost track of this one."))
+                self.pending.append((event, "interrupted", f"Our feed dropped for {gap:.0f}s, so we lost track of this one."))
 
     def _forget_peers(self, gone: set[str]) -> None:
         for prefix, peers in self.withdrawn.items():
@@ -429,8 +484,9 @@ class Detector:
         pairs, where change is opened, updated or closed."""
         self.changed = {}
 
-        for event, note in self.pending:
-            self._close(event, "interrupted", note)
+        for event, outcome, note in self.pending:
+            if event.id in self.open:
+                self._close(event, outcome, note)
 
         self.pending = []
         self._judge_losses()
@@ -508,8 +564,9 @@ class Detector:
             return self._close(event, "not_restored", "No change for six hours. This may be deliberate.")
 
         for prefix in event.open_prefixes:
-            self.adopted.add((prefix, event.other_asn))
+            self.adopted[(prefix, event.other_asn)] = self.now
             self.foreign.pop(prefix, None)
+            self.sample_path.pop(prefix, None)
 
         self._close(event, "settled", "Still announced after six hours. It looks like the new normal.")
 
@@ -547,7 +604,9 @@ class Detector:
             voters = loss.usual - len(loss.absent)
             event = self.loss_event.get(prefix)
 
-            if voters < settings.min_usual_peers:
+            # Opening an event needs many voters. Following one that is open
+            # must also work with the few a gap may have left.
+            if voters < (settings.min_usual_peers if event is None else 10):
                 self.dirty.discard(prefix)  # too few left to say anything
             elif gone < settings.restored_share * voters or (event is None and gone < settings.loss_share * voters):
                 self.dirty.discard(prefix)
@@ -652,6 +711,7 @@ class Detector:
 
             if not claims:
                 self.foreign.pop(prefix, None)
+                self.sample_path.pop(prefix, None)
 
             owner = self._owner(prefix)
             known = {e.other_asn for e in self.open.values() if e.kind == "origin_change" and prefix in e.open_prefixes} if self.open else set()
@@ -702,7 +762,7 @@ class Detector:
             )
 
         if change == "opened":
-            event.path = self.sample_path.get((prefix, origin), [])
+            event.path = self.sample_path.get(prefix, {}).get(origin, [])
             event.spread = spread_of(prefix, since)
             self._note(event, "First announcement.", event.started)
 
@@ -956,7 +1016,7 @@ def summarise(event: dict) -> str:
 
 
 def run(detector: Detector, messages: Iterable[dict], interval: float = 5.0):
-    """Drive a detector from message time. Used by the replay tool and tests."""
+    """Drive a detector from message time. Used by scripts/replay.py."""
     next_tick = None
 
     for message in messages:

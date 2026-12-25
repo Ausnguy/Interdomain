@@ -14,7 +14,8 @@ from confluent_kafka import KafkaError
 
 from interdomain.config import DETECTOR_WARMUP_SECONDS, REFERENCE_DIR
 from interdomain.processing.detector import Detector, Settings
-from interdomain.processing.reference import MAX_AGE_SECONDS, fetch_reference
+from interdomain.processing.reference import Reference, download_stale, load_reference
+from interdomain.shutdown import stop_on_sigterm
 from interdomain.storage.events import (
     heartbeat,
     interrupt_open_events,
@@ -26,12 +27,18 @@ from interdomain.storage.postgres import connect
 from interdomain.streaming.kafka import create_detector_consumer, decode_bgp_event
 
 TICK_SECONDS = 5
+REFERENCE_CHECK_SECONDS = 900
 PULSE_SECONDS = 1
 MAX_UNSENT_CHANGES = 5_000
 
 
 def utc(timestamp: float) -> datetime:
     return datetime.fromtimestamp(timestamp, timezone.utc)
+
+
+def newer_reference() -> Reference | None:
+    """Runs in the background. None when there is nothing new to read."""
+    return load_reference(REFERENCE_DIR) if download_stale(REFERENCE_DIR) else None
 
 
 class Publisher:
@@ -72,8 +79,10 @@ class Publisher:
 
 
 def main():
+    stop_on_sigterm()
     print("Loading reference data (RIPE routes, AS names, RPKI)...")
-    reference = fetch_reference(REFERENCE_DIR)
+    download_stale(REFERENCE_DIR)
+    reference = load_reference(REFERENCE_DIR)
     detector = Detector(reference, Settings(warmup=DETECTOR_WARMUP_SECONDS), wall_clock=time.time)
     print(
         f"{len(reference.routes):,} prefixes, {len(reference.networks):,} networks, "
@@ -86,7 +95,9 @@ def main():
     while not publisher.run(interrupt_open_events):
         time.sleep(5)
 
-    publisher.run(lambda conn: store_reference(conn, reference, detector.usual_count))
+    # Lookups on the site need these tables, so this is tried until it works.
+    reference_stored = publisher.run(lambda conn: store_reference(conn, reference, detector.usual_count))
+    reference_checked = time.monotonic()
 
     consumer = create_detector_consumer()
     background = ThreadPoolExecutor(1)
@@ -148,25 +159,30 @@ def main():
                         started_at=started_at,
                         last_message_at=utc(detector.now) if detector.now else None,
                         warming_up=detector.warming_up,
-                        reference_at=utc(detector.reference.loaded_at),
+                        reference_at=utc(detector.reference.built_at),
                         peers=len(peers),
                     )
                 )
 
-                if refreshing is None and time.time() - detector.reference.loaded_at > MAX_AGE_SECONDS:
-                    refreshing = background.submit(fetch_reference, REFERENCE_DIR)
-                elif refreshing is not None and refreshing.done():
+                if refreshing is not None and refreshing.done():
                     try:
-                        detector.set_reference(refreshing.result())
-                        publisher.run(
-                            lambda conn: store_reference(conn, detector.reference, detector.usual_count)
-                        )
-                        print("Reference data refreshed.")
+                        if fresh := refreshing.result():
+                            detector.set_reference(fresh)
+                            reference_stored = False
+                            print(f"New reference data, made {utc(fresh.built_at):%H:%M} UTC.")
                     except Exception as exc:
                         print(f"Reference refresh failed, keeping the old data: {exc!r}")
-                        detector.reference.loaded_at = time.time() - MAX_AGE_SECONDS + 900
 
-                    refreshing = None
+                    refreshing = fresh = None
+
+                elif refreshing is None and now - reference_checked >= REFERENCE_CHECK_SECONDS:
+                    reference_checked = now
+                    refreshing = background.submit(newer_reference)
+
+                if not reference_stored:
+                    reference_stored = publisher.run(
+                        lambda conn: store_reference(conn, detector.reference, detector.usual_count)
+                    )
 
     except KeyboardInterrupt:
         print("\nStopping detector.")

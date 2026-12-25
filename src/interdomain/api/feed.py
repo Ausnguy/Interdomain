@@ -83,7 +83,7 @@ class Filter(BaseModel):
             raise ValueError("min_severity must be low, medium or high")
         return value
 
-    def matches(self, event: dict, touched: list | None = None) -> bool:
+    def matches(self, event: dict, touched: list) -> bool:
         if self.kinds and event["kind"] not in self.kinds:
             return False
 
@@ -99,17 +99,22 @@ class Filter(BaseModel):
             return False
 
         if self.prefixes:
-            if touched is None:
-                touched = networks_of(event)
-
             if not any(a.version == b.version and a.overlaps(b) for a in self._wanted for b in touched):
                 return False
 
         return True
 
 
-def networks_of(event: dict) -> list:
-    return [ipaddress.ip_network(prefix) for prefix in event["prefixes"]]
+# The body lists 50 prefixes at most, and for a loss only those still gone. A
+# filter has to look at every prefix the event ever touched.
+LOG_ROWS = """
+    SELECT log.seq, log.change, log.body, events.prefixes::text[]
+    FROM event_log AS log JOIN events ON events.id = log.event_id
+"""
+
+
+def parse_networks(prefixes: list[str]) -> list:
+    return [ipaddress.ip_network(prefix) for prefix in prefixes]
 
 
 @dataclass(eq=False)
@@ -205,7 +210,7 @@ class Hub:
 
     def _catch_up(self, conn, loop) -> None:
         rows = conn.execute(
-            "SELECT seq, change, body FROM event_log WHERE seq > %s ORDER BY seq", (self._read,)
+            LOG_ROWS + "WHERE log.seq > %s ORDER BY log.seq", (self._read,)
         ).fetchall()
 
         if rows:
@@ -224,9 +229,9 @@ class Hub:
                 client.queue.put_nowait((0, text))  # a missed pulse is no loss
 
     def _events(self, rows) -> None:
-        for seq, change, event in rows:
+        for seq, change, event, prefixes in rows:
             text = json.dumps(event_message(seq, change, event))
-            touched = networks_of(event)
+            touched = parse_networks(prefixes)
             verdicts: dict[str, bool] = {}
             self.latest_seq = seq
 
