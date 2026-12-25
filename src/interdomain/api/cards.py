@@ -11,8 +11,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 ASSETS = Path(__file__).parent / "assets"
 WIDTH, HEIGHT = 1200, 630
-GROUND, LAND, INK = "#ffcf1a", "#efb700", "#1a1a1a"
-ACCENT = {"visibility_loss": "#c8200d", "origin_change": "#3a35c9", "flapping": "#00694d"}
+GROUND, LAND, INK = "#f6761f", "#ff9b57", "#ffffff"
+DOT = "#222222"
 GAP = 8.1
 TURN = math.pi * (3 - math.sqrt(5))
 KINDS = {"visibility_loss": "Visibility loss", "origin_change": "Origin change", "flapping": "Flapping"}
@@ -98,7 +98,6 @@ def picture(event: dict) -> bytes:
     image = Image.new("RGB", (WIDTH * scale, HEIGHT * scale), GROUND)
     draw = ImageDraw.Draw(image)
     world = _world()
-    accent = ACCENT[event["kind"]]
     zoom = 0.9 * scale
     left, top = 150 * scale, 200 * scale
 
@@ -111,8 +110,7 @@ def picture(event: dict) -> bytes:
     for x, y in dots((event.get("spread") or {}).get("collectors", {})):
         cx, cy = place(x, y)
         r = 3.2 * zoom
-        fill = "#ffffff" if event["kind"] == "visibility_loss" else accent
-        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill, outline=accent, width=round(1.7 * zoom))
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=DOT)
 
     image = image.resize((WIDTH, HEIGHT), Image.LANCZOS)
     # Keep the map clear of the title.
@@ -129,8 +127,8 @@ def picture(event: dict) -> bytes:
 
     small = _font(27, 550)
     when = event["started_at"][:16].replace("T", " ") + " UTC"
-    draw.text((60, HEIGHT - 62), f"{KINDS[event['kind']]}, {when}", font=small, fill=accent)
-    draw.text((WIDTH - 60, HEIGHT - 62), f"Seen by {event['peers']} peers", font=small, fill=INK, anchor="ra")
+    draw.text((60, HEIGHT - 62), f"{KINDS[event['kind']]}, {when}", font=small, fill=DOT)
+    draw.text((WIDTH - 60, HEIGHT - 62), f"Seen by {event['peers']} peers", font=small, fill=DOT, anchor="ra")
     name = _font(30, 850, 125)
     draw.text((WIDTH - 60, HEIGHT - 100), "Interdomain", font=name, fill=INK, anchor="ra")
     out = io.BytesIO()

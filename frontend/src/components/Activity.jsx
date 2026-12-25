@@ -125,7 +125,7 @@ export function Activity({ activity, live, stale, selected, onSelect }) {
           </Link>
         )))}
         {width > 0 && hidden.map((n, column) => n > 0 && (
-          <span key={column} className="activity-more" style={{ left: GUTTER + (column + 0.5) * step, top: PER_COLUMN * MARK_ROW }}>+{n}</span>
+          <span key={column} className="activity-more" style={{ left: GUTTER + (column + 0.5) * step, top: PER_COLUMN * MARK_ROW }}>{small ? n : `+${n}`}</span>
         ))}
       </div>
       <figcaption>
