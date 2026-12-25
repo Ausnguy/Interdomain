@@ -1,7 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from interdomain.processing.regions import get_region
+
+
+MAX_FUTURE = timedelta(minutes=2)
 
 
 def normalize_next_hop(value: Any) -> str | None:
@@ -26,6 +29,12 @@ def normalize_bgp_event(event: dict[str, Any]) -> list[dict[str, Any]]:
         if timestamp is not None
         else datetime.now(timezone.utc)
     )
+
+    # A peer with a clock in the future would pin "latest" to its bad time.
+    now = datetime.now(timezone.utc)
+
+    if observed_at > now + MAX_FUTURE:
+        observed_at = now
 
     collector = event.get("host")
 

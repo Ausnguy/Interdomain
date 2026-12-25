@@ -74,7 +74,12 @@ def with_retry(db, action, description):
                 raise
 
             print("No bgp_events partition for this hour; creating it...")
-            ensure_partitions(db.get(), PARTITION_HOURS_AHEAD)
+
+            try:
+                ensure_partitions(db.get(), PARTITION_HOURS_AHEAD)
+            except psycopg.OperationalError:
+                db.reset()
+                time.sleep(delay)
 
         except psycopg.OperationalError as exc:
             print(

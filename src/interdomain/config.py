@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+
 from dotenv import load_dotenv
 from psycopg.conninfo import make_conninfo
 
@@ -29,6 +31,26 @@ def postgres_dsn() -> str:
         password=POSTGRES_PASSWORD,
     )
 
+
+def api_dsn() -> str:
+    """The public API logs in as a role that can read events and little else
+    (see scripts/init_db.py). Without API_DB_PASSWORD it uses the main login,
+    which is fine on a laptop and nowhere else."""
+    password = os.getenv("API_DB_PASSWORD", "")
+
+    if not password:
+        return postgres_dsn()
+
+    return make_conninfo(
+        host=POSTGRES_HOST,
+        port=POSTGRES_PORT,
+        dbname=POSTGRES_DB,
+        user="interdomain_api",
+        password=password,
+        connect_timeout=5,
+    )
+
+
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
     "KAFKA_BOOTSTRAP_SERVERS",
     "localhost:9092",
@@ -54,3 +76,9 @@ RAW_RETENTION_HOURS = float(
 ROLLUP_RETENTION_DAYS = float(
     os.getenv("ROLLUP_RETENTION_DAYS", "7")
 )
+
+# Where the detector caches RIPE and RPKI reference files.
+REFERENCE_DIR = Path(os.getenv("REFERENCE_DIR", "data/reference"))
+
+# The detector publishes nothing for this long after a start.
+DETECTOR_WARMUP_SECONDS = float(os.getenv("DETECTOR_WARMUP_SECONDS", "900"))

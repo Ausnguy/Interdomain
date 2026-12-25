@@ -10,7 +10,7 @@ BASELINE = "001_baseline"
 # created from it must not run them.
 BASELINE_COVERS_THROUGH = "003"
 
-VERSION_FILE = re.compile(r"^(\d{3})_.+\.sql$")
+VERSION_FILE = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
 
 
 @dataclass
@@ -22,11 +22,17 @@ class MigrationPlan:
 
 def discover(migrations_dir: Path) -> list[str]:
     """Migration versions (file stems) in numeric order."""
-    return sorted(
+    versions = sorted(
         path.stem
         for path in migrations_dir.iterdir()
         if VERSION_FILE.match(path.name)
     )
+    numbers = [version[:3] for version in versions]
+
+    if len(numbers) != len(set(numbers)):
+        raise ValueError(f"Two migrations share a number: {', '.join(versions)}")
+
+    return versions
 
 
 def detect_state(conn: psycopg.Connection) -> str:

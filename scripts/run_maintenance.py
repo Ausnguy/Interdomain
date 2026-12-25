@@ -19,13 +19,13 @@ from interdomain.config import (
 from interdomain.storage.postgres import (
     connect,
     delete_minute_stats_older_than,
-    delete_stale_origins,
     delete_stale_prefix_seen,
     drop_partitions_older_than,
     ensure_partitions,
     refresh_prefix_counts,
     try_maintenance_lock,
 )
+from interdomain.storage.events import delete_old_events
 from interdomain.storage.maintenance import run_step
 
 
@@ -57,9 +57,9 @@ def run_retention(conn) -> None:
         0,
     )
 
-    origins_deleted = run_step(
-        "Deleting stale origins",
-        lambda: delete_stale_origins(conn, ROLLUP_RETENTION_DAYS),
+    events_deleted = run_step(
+        "Deleting old events",
+        lambda: delete_old_events(conn),
         0,
     )
 
@@ -68,7 +68,7 @@ def run_retention(conn) -> None:
         f"dropped {dropped or 'no'} partitions, "
         f"deleted {stats_deleted:,} minute rows, "
         f"{prefixes_deleted:,} stale prefix rows "
-        f"and {origins_deleted:,} stale origin rows"
+        f"and {events_deleted:,} old events"
     )
 
 

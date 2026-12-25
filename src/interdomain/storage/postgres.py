@@ -6,13 +6,7 @@ import psycopg
 from psycopg import sql
 
 from interdomain.config import postgres_dsn
-from interdomain.processing.origins import (
-    OriginAlert,
-    OriginObservation,
-    detect_origin_alerts,
-    flatten_path as _flatten_path,
-    observe_origins,
-)
+from interdomain.processing.origins import flatten_path
 from interdomain.processing.rollups import (
     PrefixActivityTracker,
     aggregate_minute_stats,
@@ -92,7 +86,7 @@ def _row_values(row: dict) -> tuple:
         row.get("collector_region") or "unknown",
         row["prefix"],
         row["event_type"],
-        _flatten_path(row.get("path")),
+        flatten_path(row.get("path")),
         row.get("next_hop"),
     )
 
@@ -196,84 +190,32 @@ UPSERT_OFFSETS_SQL = """
 """
 
 
-SELECT_KNOWN_ORIGINS_SQL = """
-    SELECT prefix::text, origin_asn, first_seen, last_seen
-    FROM bgp_prefix_origins
-    WHERE prefix = ANY(%s::cidr[])
-"""
-
-UPSERT_ORIGINS_SQL = """
-    INSERT INTO bgp_prefix_origins (prefix, origin_asn, first_seen, last_seen)
-    -- Deduplicate after the cidr cast, as for bgp_prefix_seen.
-    SELECT prefix, origin_asn, MIN(first_seen), MAX(last_seen)
-    FROM unnest(
-        %s::cidr[],
-        %s::bigint[],
-        %s::timestamptz[],
-        %s::timestamptz[]
-    ) AS batch (prefix, origin_asn, first_seen, last_seen)
-    GROUP BY prefix, origin_asn
-    ON CONFLICT (prefix, origin_asn) DO UPDATE SET
-        first_seen = LEAST(bgp_prefix_origins.first_seen, EXCLUDED.first_seen),
-        last_seen = GREATEST(bgp_prefix_origins.last_seen, EXCLUDED.last_seen)
-"""
-
-INSERT_ALERT_SQL = """
-    INSERT INTO bgp_alerts (
-        observed_at, kind, prefix, new_origin, known_origins,
-        collector, peer_asn, as_path
-    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-"""
-
-
 def _columns(tuples: list[tuple]) -> list[list]:
     return [list(column) for column in zip(*tuples)]
 
 
-def _track_origins(
-    cur: psycopg.Cursor,
-    observations: list[OriginObservation],
-) -> list[OriginAlert]:
-    """Detect new origins for this batch, store the alerts and update the
-    origin table. Runs inside the batch transaction."""
-    cur.execute(
-        SELECT_KNOWN_ORIGINS_SQL,
-        ([obs.prefix for obs in observations],),
-    )
+def _already_stored(
+    conn: psycopg.Connection,
+    offsets: dict[tuple[str, int], int],
+) -> bool:
+    """True when this exact batch committed before.
 
-    known: dict[str, dict[int, tuple]] = {}
+    If the connection drops after COMMIT but before the reply, the caller
+    retries a batch that is already in. Equality, not >=: a recreated topic
+    legitimately starts again from lower offsets.
+    """
+    with conn.cursor() as cur:
+        for (topic, partition), next_offset in offsets.items():
+            cur.execute(
+                "SELECT next_offset FROM kafka_offsets "
+                "WHERE topic = %s AND partition = %s FOR UPDATE",
+                (topic, partition),
+            )
 
-    for prefix, origin, first_seen, last_seen in cur.fetchall():
-        known.setdefault(prefix, {})[origin] = (first_seen, last_seen)
+            if cur.fetchone() != (next_offset,):
+                return False
 
-    alerts = detect_origin_alerts(observations, known)
-
-    for alert in alerts:
-        cur.execute(
-            INSERT_ALERT_SQL,
-            (
-                alert.observed_at,
-                alert.kind,
-                alert.prefix,
-                alert.new_origin,
-                alert.known_origins,
-                alert.collector,
-                alert.peer_asn,
-                alert.path or None,
-            ),
-        )
-
-    cur.execute(
-        UPSERT_ORIGINS_SQL,
-        _columns(
-            [
-                (obs.prefix, obs.origin_asn, obs.first_seen, obs.last_seen)
-                for obs in observations
-            ]
-        ),
-    )
-
-    return alerts
+    return True
 
 
 def write_batch(
@@ -284,22 +226,22 @@ def write_batch(
 ) -> int:
     """Store a batch atomically and return the number of raw rows stored.
 
-    Raw events, minute rollups, prefix activity, origin tracking and alerts
-    and (when given) the next Kafka offset per partition commit together, so a
-    crash or retry can neither lose a batch nor count it twice. `conn` must be
-    in autocommit mode (see connect()).
+    Raw events, minute rollups, prefix activity and (when given) the next
+    Kafka offset per partition commit together, so a crash or retry can
+    neither lose a batch nor count it twice. `conn` must be in autocommit
+    mode (see connect()).
 
     Raises psycopg.OperationalError when the database is unreachable and
     psycopg.errors.CheckViolation when no partition exists for the rows.
     """
-    alerts: list[OriginAlert] = []
-
     with conn.transaction():
+        if offsets and _already_stored(conn, offsets):
+            return 0
+
         accepted = _copy_rows(conn, rows) if rows else []
 
         stats = aggregate_minute_stats(accepted)
         prefix_plan = tracker.plan(accepted)
-        observations = observe_origins(accepted)
 
         with conn.cursor() as cur:
             if stats:
@@ -308,21 +250,10 @@ def write_batch(
             if prefix_plan.pairs:
                 cur.execute(UPSERT_PREFIX_SEEN_SQL, _columns(prefix_plan.pairs))
 
-            if observations:
-                alerts = _track_origins(cur, observations)
-
             for (topic, partition), next_offset in (offsets or {}).items():
                 cur.execute(UPSERT_OFFSETS_SQL, (topic, partition, next_offset))
 
     tracker.apply(prefix_plan)
-
-    # After the commit, so a retried batch doesn't print twice.
-    for alert in alerts:
-        print(
-            f"ALERT {alert.kind}: {alert.prefix} now also originated by "
-            f"AS{alert.new_origin} (known: "
-            f"{', '.join(f'AS{asn}' for asn in alert.known_origins)})"
-        )
 
     return len(accepted)
 
@@ -488,18 +419,6 @@ def delete_stale_prefix_seen(conn: psycopg.Connection) -> int:
         cur.execute(
             "DELETE FROM bgp_prefix_seen WHERE last_seen < NOW() - make_interval(mins => %s)",
             (PREFIX_SEEN_KEEP_MINUTES,),
-        )
-        return cur.rowcount
-
-
-def delete_stale_origins(
-    conn: psycopg.Connection,
-    days: float,
-) -> int:
-    with conn.cursor() as cur:
-        cur.execute(
-            "DELETE FROM bgp_prefix_origins WHERE last_seen < NOW() - make_interval(secs => %s)",
-            (days * 86400,),
         )
         return cur.rowcount
 

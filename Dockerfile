@@ -1,5 +1,5 @@
-# One image for every Python process (API, producer, consumer, maintenance,
-# migrations). Compose picks the process with `command:`.
+# One image for every Python process (API, producer, consumer, detector,
+# maintenance, migrations). Compose picks the process with `command:`.
 FROM python:3.13-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -19,6 +19,7 @@ COPY sql ./sql
 
 # Do not run as root inside the container.
 RUN useradd --system --no-create-home app
+RUN mkdir /reference && chown app /reference
 USER app
 
 CMD ["uvicorn", "interdomain.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -26,14 +26,11 @@ from interdomain.storage.postgres import get_connection
 API = "http://127.0.0.1:8000"
 
 ENDPOINTS = [
-    "/metrics/summary",
-    "/regions/summary",
-    "/collectors/activity",
-    "/metrics/activity",
-    "/asns/active?limit=8",
-    "/routes/recent?limit=15",
-    "/routes/withdrawals?limit=8",
-    "/health/ingestion",
+    "/v1/status",
+    "/v1/activity",
+    "/v1/events?limit=50",
+    "/v1/networks/13335",
+    "/v1/prefixes/1.1.1.0/24",
 ]
 
 RUNS = 3

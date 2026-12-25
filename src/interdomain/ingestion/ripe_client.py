@@ -4,6 +4,9 @@ import websocket
 from interdomain.config import RIPE_WS_URL
 
 
+WANTED = {"UPDATE", "STATE", "RIS_PEER_STATE"}
+
+
 class RipeRisClient:
     def __init__(
         self,
@@ -22,7 +25,9 @@ class RipeRisClient:
         self.ws = websocket.WebSocket()
         self.ws.connect(self.url, timeout=self.connect_timeout)
         self.ws.settimeout(self.idle_timeout)
-        self.ws.send(json.dumps({"type": "ris_subscribe", "data": {"type": "UPDATE"}}))
+        # No type filter: the manual names peer-state messages RIS_PEER_STATE,
+        # the server sends them as STATE and accepts neither as a filter.
+        self.ws.send(json.dumps({"type": "ris_subscribe", "data": {}}))
 
     def messages(self) -> Iterator[dict]:
         if self.ws is None:
@@ -31,7 +36,8 @@ class RipeRisClient:
             message = json.loads(raw_message)
             kind = message.get("type")
             if kind == "ris_message":
-                yield message["data"]
+                if message["data"].get("type") in WANTED:
+                    yield message["data"]
             elif kind == "ris_error":
                 print(f"RIS Live error: {message.get('data')}")
 
