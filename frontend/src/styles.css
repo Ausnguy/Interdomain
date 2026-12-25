@@ -85,9 +85,9 @@ input[aria-invalid='true'] { border-color: var(--loss); }
 .top { display: grid; grid-template-columns: auto auto minmax(180px, 300px) 1fr auto; align-items: center; gap: 0.75rem 1.75rem; max-width: 1320px; margin: 0 auto; padding: 0.9rem 2rem; }
 .brand { display: flex; align-items: center; gap: 0.55rem; color: var(--ink); font-size: 1.15rem; font-weight: 680; letter-spacing: -0.02em; text-decoration: none; }
 .top nav { display: flex; gap: 1.25rem; }
-.top nav a { padding: 0.5rem 0; color: var(--ink); text-decoration: none; }
+.top nav a { padding: 0.5rem 0; border-bottom: 2px solid transparent; color: var(--ink); text-decoration: none; }
 .top nav a:hover { text-decoration: underline; }
-.top nav a[aria-current] { box-shadow: 0 2px 0 var(--ink); font-weight: 600; }
+.top nav a[aria-current] { border-color: var(--ink); font-weight: 600; }
 .fresh { justify-self: end; color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .fresh[data-state='delayed'], .fresh[data-state='offline'] { color: var(--loss); font-weight: 600; }
 footer { display: flex; justify-content: space-between; gap: 2rem; max-width: 1320px; margin: 5rem auto 0; padding: 1.5rem 2rem 3rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
