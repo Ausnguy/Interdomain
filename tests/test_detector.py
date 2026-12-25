@@ -474,3 +474,12 @@ def test_a_planned_move_is_cleared_once_rpki_catches_up(detector):
 def test_a_new_baseline_keeps_the_rpki_data(detector):
     detector.set_reference(Reference({p: {OWNER: PEERS} for p in OWNED}, {}))
     assert detector.reference.rpki.roas
+
+
+@pytest.mark.parametrize("prefix, told", [("10.0.0.0/24", True), ("10.0.1.0/24", False)])
+def test_what_few_see_only_matters_when_forbidden(prefix, told):
+    rpki = Rpki.from_csv([f"AS{OWNER},10.0.0.0/24,24,x,0"])
+    detector = Detector(Reference({p: {OWNER: 400} for p in OWNED}, {}, rpki, T0), Settings(warmup=0))
+    detector.process(update(0, T0))
+    everyone(detector, T0 + 1, peers=range(15), announce=[prefix], origin=OTHER)
+    assert bool(detector.tick()) is told

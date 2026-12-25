@@ -206,7 +206,7 @@ def prefix_origins(conn, prefix: str) -> list[dict]:
         """
         SELECT routes.prefix::text, origin_asn, peers, name, country
         FROM routes LEFT JOIN networks ON networks.asn = origin_asn
-        WHERE prefix >>= %s::inet AND masklen(prefix) > 0
+        WHERE prefix >>= %s::inet AND masklen(prefix) >= 8
         ORDER BY masklen(prefix) DESC, peers DESC
         LIMIT 50
         """,

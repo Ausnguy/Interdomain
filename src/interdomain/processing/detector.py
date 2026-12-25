@@ -786,6 +786,11 @@ class Detector:
         if state == "valid" and self._usual(prefix) is None:
             return  # a new, authorised piece of a larger block is not news
 
+        usual = self._usual(prefix)
+
+        if state != "invalid_origin" and usual and len(peers) < self.settings.usual_origin_share * usual[1]:
+            return  # few see it, and nothing forbids it
+
         key = ("origin_change", origin, owner)
         event = self.by_key.get(key)
         change = "updated"
@@ -803,7 +808,6 @@ class Detector:
             event.spread = spread_of(prefix, since)
             self._note(event, "First announcement.", event.started)
 
-        usual = self._usual(prefix)
         covering = self.covering(prefix)
         event.prefixes[prefix] = (len(peers), usual[1] if usual else 0, covering[0] if covering else None)
         event.open_prefixes.add(prefix)
