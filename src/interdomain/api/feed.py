@@ -8,11 +8,22 @@ import time
 from dataclasses import dataclass, field
 
 import psycopg
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from interdomain.storage.events import EVENT_CHANNEL, PULSE_CHANNEL, SEVERITY
 
 KINDS = ("visibility_loss", "origin_change", "flapping")
+
+
+def clean_prefix(text: str) -> str:
+    try:
+        # ip_network keeps a scope ("fe80::%eth0"), which no route has.
+        if "%" in text:
+            raise ValueError
+
+        return str(ipaddress.ip_network(text.strip(), strict=False))
+    except ValueError:
+        raise ValueError("a prefix looks like 192.0.2.0/24 or 2001:db8::/32") from None
 
 
 class Filter(BaseModel):
@@ -26,6 +37,17 @@ class Filter(BaseModel):
     prefixes: list[str] = Field(default=[], max_length=50)
     countries: list[str] = Field(default=[], max_length=50)
     min_severity: str = "low"
+    _wanted: list = PrivateAttr(default_factory=list)
+    _key: str = PrivateAttr(default="")
+
+    def model_post_init(self, _context) -> None:
+        self._wanted = [ipaddress.ip_network(prefix) for prefix in self.prefixes]
+        self._key = self.model_dump_json()
+
+    @property
+    def key(self) -> str:
+        """Equal for equal filters, so each is only worked out once."""
+        return self._key
 
     @field_validator("kinds")
     @classmethod
@@ -45,10 +67,7 @@ class Filter(BaseModel):
     @field_validator("prefixes")
     @classmethod
     def _prefixes(cls, value):
-        try:
-            return [str(ipaddress.ip_network(prefix, strict=False)) for prefix in value]
-        except ValueError:
-            raise ValueError("prefixes must look like 192.0.2.0/24 or 2001:db8::/32") from None
+        return [clean_prefix(prefix) for prefix in value]
 
     @field_validator("countries")
     @classmethod
@@ -64,7 +83,7 @@ class Filter(BaseModel):
             raise ValueError("min_severity must be low, medium or high")
         return value
 
-    def matches(self, event: dict) -> bool:
+    def matches(self, event: dict, touched: list | None = None) -> bool:
         if self.kinds and event["kind"] not in self.kinds:
             return False
 
@@ -80,13 +99,17 @@ class Filter(BaseModel):
             return False
 
         if self.prefixes:
-            wanted = [ipaddress.ip_network(p) for p in self.prefixes]
-            touched = [ipaddress.ip_network(p) for p in event["prefixes"]]
+            if touched is None:
+                touched = networks_of(event)
 
-            if not any(a.version == b.version and a.overlaps(b) for a in wanted for b in touched):
+            if not any(a.version == b.version and a.overlaps(b) for a in self._wanted for b in touched):
                 return False
 
         return True
+
+
+def networks_of(event: dict) -> list:
+    return [ipaddress.ip_network(prefix) for prefix in event["prefixes"]]
 
 
 @dataclass(eq=False)
@@ -95,6 +118,7 @@ class Client:
     filter: Filter
     pulse: bool = False
     key_id: str | None = None
+    token: str = field(default="", repr=False)
     # Why the client must go: (websocket close code, reason).
     verdict: tuple[int, str] | None = None
     _gone: asyncio.Event = field(default_factory=asyncio.Event)
@@ -117,11 +141,13 @@ def event_message(seq: int, change: str, event: dict) -> dict:
 
 
 class Hub:
-    def __init__(self, connect, replay_limit: int):
+    def __init__(self, connect):
         self.connect = connect
-        self.replay_limit = replay_limit
         self.clients: set[Client] = set()
+        # The newest message handed to clients. Only the event loop moves it,
+        # together with the hand-over, so it never promises what isn't queued.
         self.latest_seq = 0
+        self._read = 0  # the newest row the listener thread has fetched
         self.last_pulse: dict | None = None
         self.last_pulse_at = 0.0
         self.healthy = False
@@ -151,8 +177,9 @@ class Hub:
                     conn.execute(f"LISTEN {EVENT_CHANNEL}")
                     conn.execute(f"LISTEN {PULSE_CHANNEL}")
 
-                    if self.latest_seq == 0:
-                        self.latest_seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM event_log").fetchone()[0]
+                    if self._read == 0:
+                        self._read = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM event_log").fetchone()[0]
+                        self.latest_seq = self._read
                     else:
                         self._catch_up(conn, loop)
 
@@ -170,19 +197,19 @@ class Hub:
                         # truth and a notification only says when to look.
                         self._catch_up(conn, loop)
 
-            except (psycopg.Error, OSError) as exc:
+            except Exception as exc:  # this thread must outlive anything
                 self.healthy = False
-                print(f"Feed listener lost Postgres ({type(exc).__name__}); retrying in {delay:g}s")
+                print(f"Feed listener stopped ({type(exc).__name__}); retrying in {delay:g}s")
                 self._stop.wait(delay)
                 delay = min(delay * 2, 30)
 
     def _catch_up(self, conn, loop) -> None:
         rows = conn.execute(
-            "SELECT seq, change, body FROM event_log WHERE seq > %s ORDER BY seq", (self.latest_seq,)
+            "SELECT seq, change, body FROM event_log WHERE seq > %s ORDER BY seq", (self._read,)
         ).fetchall()
 
         if rows:
-            self.latest_seq = rows[-1][0]
+            self._read = rows[-1][0]
             loop.call_soon_threadsafe(self._events, rows)
 
     # -- fan-out, on the event loop ----------------------------------------
@@ -199,9 +226,17 @@ class Hub:
     def _events(self, rows) -> None:
         for seq, change, event in rows:
             text = json.dumps(event_message(seq, change, event))
+            touched = networks_of(event)
+            verdicts: dict[str, bool] = {}
+            self.latest_seq = seq
 
             for client in list(self.clients):
-                if not client.filter.matches(event):
+                key = client.filter.key
+
+                if key not in verdicts:
+                    verdicts[key] = client.filter.matches(event, touched)
+
+                if not verdicts[key]:
                     continue
 
                 try:

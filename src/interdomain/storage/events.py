@@ -11,6 +11,7 @@ from interdomain.processing.reference import Reference
 SEVERITY = {"low": 1, "medium": 2, "high": 3}
 EVENT_CHANNEL = "interdomain_events"
 PULSE_CHANNEL = "interdomain_pulse"
+LOG_LOCK_KEY = 4_821_003
 EVENT_RETENTION_DAYS = 30
 LOG_RETENTION_DAYS = 7
 
@@ -43,6 +44,10 @@ def store_changes(
     last = 0
 
     with conn.transaction(), conn.cursor() as cur:
+        # Clients resume from seq, so a lower one must never appear after a
+        # higher one. During a restart two detectors can overlap for a moment.
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (LOG_LOCK_KEY,))
+
         for body, prefixes, change, spread in changes:
             encoded = json.dumps(body)
             cur.execute(

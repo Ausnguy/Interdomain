@@ -70,12 +70,12 @@ def make_app(database, monkeypatch, **overrides):
     from interdomain.api import main
 
     monkeypatch.setattr(main, "api_dsn", lambda: database[1])
-    return main.create_app(ApiSettings(site_origins=frozenset({SITE}), turnstile_secret="", **overrides))
+    return main.create_app(ApiSettings(site_origins=frozenset({SITE}), **overrides))
 
 
 @pytest.fixture
 def client(database, monkeypatch):
-    with TestClient(make_app(database, monkeypatch, burst=1000, anonymous_per_minute=6000), client=("198.51.100.7", 1)) as found:
+    with TestClient(make_app(database, monkeypatch, burst=1000, anonymous_per_minute=6000, anonymous_streams=3, replay_page=2), client=("198.51.100.7", 1)) as found:
         wait_for(lambda: found.app.state.hub.healthy)
         yield found
 
@@ -183,7 +183,7 @@ def test_networks_prefixes_and_search(client):
 
     assert names("acme") == ["Acme Networks"]
     assert names("AS200") == names("rival_h") == ["100% Rival_Hosting"]
-    assert names("%") == names("_x") == names("zz") == []
+    assert names("²") == names("fe80::%x") == names("%") == names("_x") == names("zz") == []
     assert names("192.0.2.1") == ["Acme Networks", "100% Rival_Hosting"]
 
 
@@ -201,6 +201,11 @@ def test_networks_prefixes_and_search(client):
         "/v1/search?q=" + "a" * 100,
         "/v1/sse?kind=nope",
         "/v1/sse?after=abc",
+        "/v1/search?q=a%00b",
+        "/v1/events?prefix=fe80::%251",
+        "/v1/prefixes/fe80::%251/128",
+        "/v1/sse?prefix=fe80::%251",
+        "/v1/events?cursor=MjAyNi0wMS0wMVQwMDowMDowMFp8ZXZfAA",
     ],
 )
 def test_bad_input_is_refused_not_crashed_on(client, path):
@@ -364,6 +369,47 @@ def test_the_stream_refuses_other_websites_and_too_many(client):
         assert closed.value.code == 4429
 
     wait_for(lambda: not client.app.state.streams.open)
+
+
+def test_a_binary_frame_is_refused_politely(client):
+    with client.websocket_connect("/v1/stream") as socket, pytest.raises(WebSocketDisconnect) as closed:
+        socket.send_bytes(b"\x00\x01")
+        while True:
+            socket.receive_json()
+    assert closed.value.code == 1003
+
+
+def test_a_long_backlog_arrives_whole(client, owner):
+    """Longer than a page, so it has to be put together from several."""
+    asn = {"asn": 557, "name": "Backlog", "country": "US"}
+    start = store(owner, body(network=asn))
+    sent = [body(network=asn) for _ in range(7)]
+    last = store(owner, *sent)
+    wait_for(lambda: client.app.state.hub.latest_seq >= last)
+    with client.websocket_connect(f"/v1/stream?asn=557&after={start}") as socket:
+        assert [m["event"]["id"] for m in events_from(socket, 7)] == [e["id"] for e in sent]
+
+
+def test_the_newest_seq_is_never_announced_before_it_is_queued(client):
+    import asyncio
+
+    from interdomain.api.feed import Client, Filter
+
+    async def scenario():
+        hub = client.app.state.hub
+        before = hub.latest_seq
+        reader = Client(asyncio.Queue(5), Filter())
+        hub.clients.add(reader)
+        try:
+            hub._read = before + 1  # the thread has fetched it, the loop has not run yet
+            assert hub.latest_seq == before
+            hub._events([(before + 1, "opened", body())])
+            assert hub.latest_seq == before + 1 and reader.queue.qsize() == 1
+        finally:
+            hub.clients.discard(reader)
+            hub._read = hub.latest_seq = before
+
+    asyncio.run(scenario())
 
 
 def test_chatty_clients_are_cut_off(client):

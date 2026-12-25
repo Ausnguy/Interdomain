@@ -6,8 +6,7 @@ import json
 import re
 import threading
 import time
-import urllib.parse
-import urllib.request
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
@@ -19,13 +18,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from psycopg_pool import ConnectionPool, PoolTimeout
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_validator
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from interdomain.api import cards, queries
-from interdomain.api.feed import Client, Filter, Hub, event_message
+from interdomain.api.feed import Client, Filter, Hub, clean_prefix, event_message
 from interdomain.api.keys import ApiKey, KeyStore
-from interdomain.api.limits import ConnectionLimiter, RateLimiter, client_bucket
+from interdomain.api.limits import ConnectionLimiter, RateLimiter, client_bucket, client_site
 from interdomain.api.settings import ApiSettings
 from interdomain.config import api_dsn
 
@@ -41,13 +40,18 @@ SECURITY_HEADERS = {
 }
 
 
+# How much more an IPv6 /48 may do than one /64 in it.
+SITE_FACTOR = 8
+
+
 class Cache:
     """Answers identical requests from memory for a few seconds. Concurrent
     misses wait for one query instead of all running it."""
 
-    def __init__(self, max_entries: int = 500):
+    def __init__(self, max_entries: int = 200):
         self.max_entries = max_entries
-        self.entries: dict[str, tuple[float, object]] = {}
+        self.entries: OrderedDict[str, tuple[float, object]] = OrderedDict()
+        self.edit = threading.Lock()
         self.locks = [threading.Lock() for _ in range(32)]
 
     def get(self, key: str, seconds: float, load):
@@ -64,10 +68,13 @@ class Cache:
 
             value = load()
 
-            if len(self.entries) >= self.max_entries:
-                self.entries.clear()
+            with self.edit:
+                self.entries[key] = (time.monotonic() + seconds, value)
+                self.entries.move_to_end(key)
 
-            self.entries[key] = (time.monotonic() + seconds, value)
+                while len(self.entries) > self.max_entries:
+                    self.entries.popitem(last=False)
+
             return value
 
 
@@ -88,7 +95,9 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         )
         app.state.pool.open(wait=False)
         app.state.keys = KeyStore(app.state.pool)
-        app.state.hub = Hub(lambda: psycopg.connect(api_dsn(), autocommit=True), settings.replay_limit)
+        app.state.hub = Hub(
+            lambda: psycopg.connect(api_dsn(), autocommit=True, keepalives_idle=30, keepalives_interval=10)
+        )
         app.state.hub.start(asyncio.get_running_loop())
         yield
         for client in list(app.state.hub.clients):
@@ -112,6 +121,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     app.state.pictures = Cache(max_entries=50)
     app.state.limiter = RateLimiter()
     app.state.streams = ConnectionLimiter(settings.total_streams)
+    app.state.site_streams = ConnectionLimiter(settings.total_streams)
 
     app.add_middleware(
         CORSMiddleware,
@@ -141,6 +151,10 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
 
     for error in (PoolTimeout, psycopg.OperationalError):
         app.add_exception_handler(error, unavailable)
+
+    @app.exception_handler(psycopg.DataError)
+    async def unreadable(_request, _exc):
+        return JSONResponse({"detail": "The database could not read that value."}, status_code=422)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_request, exc: RequestValidationError):
@@ -200,10 +214,16 @@ def caller(request: Request, authorization: Annotated[str | None, Header()] = No
     else:
         _throttle(app, f"ip:{client_bucket(address)}", settings.anonymous_per_minute / 60, settings.burst)
 
+        if site := client_site(address):
+            _throttle(app, f"site:{site}", settings.anonymous_per_minute / 60 * SITE_FACTOR, settings.burst * SITE_FACTOR)
+
     return key
 
 
 Caller = Annotated[ApiKey | None, Depends(caller)]
+
+
+EVENT_ID = re.compile(r"ev_[0-9a-f]{12}")
 
 
 def _cursor(event: dict) -> str:
@@ -216,36 +236,32 @@ def _parse_cursor(value: str | None) -> tuple[datetime, str] | None:
 
     try:
         at, _, event_id = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode().partition("|")
-        return datetime.fromisoformat(at), event_id
+        moment = datetime.fromisoformat(at)
+
+        if moment.tzinfo is None or not EVENT_ID.fullmatch(event_id):
+            raise ValueError
+
+        return moment, event_id
     except (ValueError, binascii.Error):
         raise HTTPException(422, "That cursor is not one of ours.") from None
 
 
 def _parse_prefix(value: str) -> str:
     try:
-        return str(ipaddress.ip_network(value, strict=False))
+        return clean_prefix(value)
     except ValueError:
         raise HTTPException(422, "Expected an IP address or prefix, like 192.0.2.0/24.") from None
 
 
 class NewKey(BaseModel):
     label: str = Field(min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$")
-    turnstile_token: str | None = Field(default=None, max_length=2048)
 
-
-def _solved_challenge(secret: str, token: str | None) -> bool:
-    if not token:
-        return False
-
-    data = urllib.parse.urlencode({"secret": secret, "response": token}).encode()
-
-    try:
-        with urllib.request.urlopen(
-            "https://challenges.cloudflare.com/turnstile/v0/siteverify", data=data, timeout=5
-        ) as answer:
-            return json.load(answer).get("success") is True
-    except (OSError, ValueError):
-        return False
+    @field_validator("label")
+    @classmethod
+    def _label(cls, value):
+        if not value.strip():
+            raise ValueError("give the key a name")
+        return value.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -321,11 +337,18 @@ def _routes(app: FastAPI) -> None:
             by_impact=order == "impact",
             limit=limit,
         )
-        found = cached(f"events:{arguments}", 2, lambda conn: queries.events(conn, **arguments))
+
+        if cursor:
+            # Old pages are rarely asked for twice, and there are many of them.
+            with app.state.pool.connection() as conn:
+                found = queries.events(conn, **arguments)
+        else:
+            found = cached(f"events:{arguments}", 2, lambda conn: queries.events(conn, **arguments))
+
         return {"events": found, "next_cursor": _cursor(found[-1]) if len(found) == limit and order == "newest" else None}
 
     def find_event(event_id: str) -> dict:
-        if not re.fullmatch(r"ev_[0-9a-f]{12}", event_id):
+        if not EVENT_ID.fullmatch(event_id):
             raise HTTPException(404, "No event with that id.")
 
         found = cached(f"event:{event_id}", 2, lambda conn: queries.event(conn, event_id))
@@ -380,7 +403,7 @@ def _routes(app: FastAPI) -> None:
         )
 
     @app.get("/v1/search")
-    def search(_caller: Caller, q: Annotated[str, Query(min_length=1, max_length=60)]):
+    def search(_caller: Caller, q: Annotated[str, Query(min_length=1, max_length=60, pattern=r"^[^\x00-\x1f]+$")]):
         return cached(f"search:{q.strip().lower()}", 60, lambda conn: queries.search(conn, q))
 
     @app.get("/v1/me/network")
@@ -411,13 +434,14 @@ def _routes(app: FastAPI) -> None:
         if origin and origin not in settings.site_origins:
             raise HTTPException(403, "Keys can't be created from other websites.")
 
-        if settings.turnstile_secret and not _solved_challenge(settings.turnstile_secret, body.turnstile_token):
-            raise HTTPException(403, "The bot check did not pass. Reload the page and try again.")
+        address = _address(request)
+        _throttle(app, f"newkey:{client_bucket(address)}", settings.keys_per_day / 86400, settings.keys_per_day)
 
-        _throttle(
-            app, f"newkey:{client_bucket(_address(request))}", settings.keys_per_day / 86400, settings.keys_per_day
-        )
-        key, token = app.state.keys.create(body.label.strip())
+        if site := client_site(address):
+            most = settings.keys_per_day * SITE_FACTOR
+            _throttle(app, f"newkey-site:{site}", most / 86400, most)
+
+        key, token = app.state.keys.create(body.label)
         response.headers["Cache-Control"] = "no-store"
         return {"id": key.id, "label": key.label, "key": token}
 
@@ -465,49 +489,62 @@ def _routes(app: FastAPI) -> None:
 
         return wanted, after, params.get("pulse") in ("1", "true")
 
-    def replay(after: int, wanted: Filter, up_to: int) -> tuple[list[tuple[int, str]], bool]:
+    def replay_page(after: int, up_to: int) -> list[tuple[int, str, dict]]:
         with app.state.pool.connection() as conn:
-            rows = conn.execute(
+            return conn.execute(
                 "SELECT seq, change, body FROM event_log WHERE seq > %s AND seq <= %s ORDER BY seq LIMIT %s",
-                (after, up_to, settings.replay_limit + 1),
+                (after, up_to, settings.replay_page),
             ).fetchall()
-            oldest = conn.execute("SELECT MIN(seq) FROM event_log").fetchone()[0]
 
-        complete = len(rows) <= settings.replay_limit and (oldest is None or after >= oldest - 1)
-        return [
-            (seq, json.dumps(event_message(seq, change, body)))
-            for seq, change, body in rows[-settings.replay_limit :]
-            if wanted.matches(body)
-        ], complete
+    def oldest_seq() -> int | None:
+        with app.state.pool.connection() as conn:
+            return conn.execute("SELECT MIN(seq) FROM event_log").fetchone()[0]
 
-    def hello(key: ApiKey | None) -> str:
-        return json.dumps(
-            {
-                "type": "hello",
-                "seq": app.state.hub.latest_seq,
-                "heartbeat_seconds": settings.heartbeat_seconds,
-                "key": key.id if key else None,
-            }
-        )
-
-    async def outgoing(client: Client, after: int | None):
+    async def outgoing(client: Client, key: ApiKey | None, after: int | None):
         """Everything one client should receive, in order and without gaps:
         joined to the hub first, then replayed, then live."""
         hub: Hub = app.state.hub
+        # No await between these two, so nothing can slip in between.
         sent = hub.latest_seq
         hub.clients.add(client)
 
         try:
-            if after is not None:
-                rows, complete = await asyncio.to_thread(replay, after, client.filter, sent)
+            if key and await asyncio.to_thread(app.state.keys.check, client.token) is None:
+                client.drop(4401, "This key was revoked.")
+                return
 
-                if not complete:
+            yield json.dumps(
+                {
+                    "type": "hello",
+                    "seq": sent,
+                    "heartbeat_seconds": settings.heartbeat_seconds,
+                    "key": key.id if key else None,
+                }
+            )
+
+            if after is not None and after < sent:
+                oldest = await asyncio.to_thread(oldest_seq)
+
+                if oldest is not None and after < oldest - 1:
                     yield json.dumps(
-                        {"type": "gap", "detail": "You were away longer than we keep. Use /v1/events to fill in."}
+                        {
+                            "type": "gap",
+                            "oldest_seq": oldest,
+                            "detail": "You were away longer than the log reaches. /v1/events has the rest.",
+                        }
                     )
 
-                for _, text in rows:
-                    yield text
+                while after < sent and client.verdict is None:
+                    page = await asyncio.to_thread(replay_page, after, sent)
+
+                    for seq, change, body in page:
+                        if client.filter.matches(body):
+                            yield json.dumps(event_message(seq, change, body))
+
+                    if len(page) < settings.replay_page:
+                        break
+
+                    after = page[-1][0]
 
             deadline = time.monotonic() + settings.stream_max_seconds
 
@@ -535,10 +572,35 @@ def _routes(app: FastAPI) -> None:
         finally:
             hub.clients.discard(client)
 
-    def admit(key: ApiKey | None, address: str) -> str | None:
-        bucket = f"key:{key.id}" if key else f"ip:{client_bucket(address)}"
-        limit = settings.key_streams if key else settings.anonymous_streams
-        return bucket if app.state.streams.acquire(bucket, limit) else None
+    def admit(key: ApiKey | None, address: str) -> bool:
+        """Take a slot, or say no. Every yes needs one leave()."""
+        slots: ConnectionLimiter = app.state.streams
+
+        if key:
+            return slots.acquire(f"key:{key.id}", settings.key_streams)
+
+        if not slots.acquire(f"ip:{client_bucket(address)}", settings.anonymous_streams):
+            return False
+
+        site = client_site(address)
+
+        if site and not app.state.site_streams.acquire(site, settings.anonymous_streams * SITE_FACTOR):
+            slots.release(f"ip:{client_bucket(address)}")
+            return False
+
+        return True
+
+    def leave(key: ApiKey | None, address: str) -> None:
+        if key:
+            return app.state.streams.release(f"key:{key.id}")
+
+        app.state.streams.release(f"ip:{client_bucket(address)}")
+
+        if site := client_site(address):
+            app.state.site_streams.release(site)
+
+    def bearer(authorization: str | None) -> str:
+        return (authorization or "").partition(" ")[2].strip()
 
     @app.get("/v1/sse")
     async def sse(request: Request, key: Caller):
@@ -552,23 +614,27 @@ def _routes(app: FastAPI) -> None:
         except ValueError:
             raise HTTPException(422, "after and last must be numbers.") from None
 
-        bucket = admit(key, _address(request))
+        address = _address(request)
 
-        if bucket is None:
+        if not admit(key, address):
             raise HTTPException(429, "Too many open streams.", {"Retry-After": "30"})
 
+        client = Client(
+            asyncio.Queue(settings.stream_queue),
+            wanted,
+            pulse,
+            key.id if key else None,
+            bearer(request.headers.get("authorization")),
+        )
+
         async def body():
-            client = Client(asyncio.Queue(settings.stream_queue), wanted, pulse, key.id if key else None)
-
             try:
-                yield f"event: hello\ndata: {hello(key)}\n\n"
-
-                async for text in outgoing(client, after):
+                async for text in outgoing(client, key, after):
                     message = json.loads(text)
                     identity = f"id: {message['seq']}\n" if message["type"] == "event" else ""
                     yield f"{identity}event: {message['type']}\ndata: {text}\n\n"
             finally:
-                app.state.streams.release(bucket)
+                leave(key, address)
 
         return StreamingResponse(
             body(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
@@ -603,17 +669,29 @@ def _routes(app: FastAPI) -> None:
         except (PoolTimeout, psycopg.Error):
             return await refuse(1013, "The database is not answering. Try again shortly.")
 
-        bucket = admit(key, address)
-
-        if bucket is None:
+        if not admit(key, address):
             return await refuse(4429, "Too many open streams.")
 
-        client = Client(asyncio.Queue(settings.stream_queue), wanted, pulse, key.id if key else None)
+        client = Client(
+            asyncio.Queue(settings.stream_queue),
+            wanted,
+            pulse,
+            key.id if key else None,
+            bearer(websocket.headers.get("authorization")),
+        )
 
         async def listen() -> None:
             """Handle subscribe messages. A new one replaces the filter."""
             while True:
-                text = await websocket.receive_text()
+                frame = await websocket.receive()
+
+                if frame["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect(frame.get("code") or 1005)
+
+                text = frame.get("text")
+
+                if text is None:
+                    return client.drop(1003, "Send JSON as text, not binary.")
 
                 if app.state.limiter.take(f"message:{id(client)}", 0.5, 10):
                     return client.drop(4429, "Too many messages.")
@@ -639,9 +717,7 @@ def _routes(app: FastAPI) -> None:
                     return client.drop(1013, "Too slow.")
 
         async def talk() -> None:
-            await websocket.send_text(hello(key))
-
-            async for text in outgoing(client, after):
+            async for text in outgoing(client, key, after):
                 # A reader that stops reading must not hold the slot for ever.
                 await asyncio.wait_for(websocket.send_text(text), timeout=20)
 
@@ -670,7 +746,7 @@ def _routes(app: FastAPI) -> None:
                 except RuntimeError:
                     pass
         finally:
-            app.state.streams.release(bucket)
+            leave(key, address)
 
 
 app = create_app()

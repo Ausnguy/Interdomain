@@ -1,4 +1,4 @@
-from interdomain.api.limits import ConnectionLimiter, RateLimiter, client_bucket
+from interdomain.api.limits import ConnectionLimiter, RateLimiter, client_bucket, client_site
 
 
 def test_ipv6_neighbours_share_a_bucket():
@@ -35,3 +35,8 @@ def test_connections_are_counted_and_released():
     limiter.release("a")
     assert limiter.acquire("c", 2)
     assert "a" in limiter.open and limiter.open.total() == 3
+
+
+def test_an_ipv6_site_is_one_customer():
+    assert client_site("2001:db8:1:2::1") == client_site("2001:db8:1:ffff::1") != client_site("2001:db8:2::1")
+    assert client_site("192.0.2.1") is None and client_site("::ffff:192.0.2.1") is None

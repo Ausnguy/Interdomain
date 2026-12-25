@@ -227,13 +227,13 @@ def search(conn, text: str) -> list[dict]:
     text = text.strip()
     number = text[2:] if text[:2].upper() == "AS" else text
 
-    if number.isdigit() and int(number) <= 4294967295:
+    if number.isascii() and number.isdigit() and int(number) <= 4294967295:
         rows = conn.execute(
             "SELECT asn, name, country, prefixes FROM networks WHERE asn = %s", (int(number),)
         ).fetchall()
         return [_network_hit(row) for row in rows]
 
-    if "." in text or ":" in text:
+    if ("." in text or ":" in text) and "%" not in text:
         try:
             wanted = str(ipaddress.ip_network(text, strict=False))
         except ValueError:

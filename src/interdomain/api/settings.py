@@ -13,18 +13,18 @@ class ApiSettings:
     site_origins: frozenset[str] = field(default_factory=_origins)
     # The address to put in links. The first of SITE_ORIGINS.
     site: str = field(default_factory=lambda: os.getenv("SITE_ORIGINS", "http://127.0.0.1:5173").split(",")[0].strip().rstrip("/"))
-    # When set, creating a key needs a solved Cloudflare Turnstile challenge.
-    turnstile_secret: str = field(default_factory=lambda: os.getenv("TURNSTILE_SECRET", ""))
 
-    anonymous_per_minute: int = 60
-    key_per_minute: int = 600
-    burst: int = 30
+    # One open live page makes about 12 requests a minute, and an office or a
+    # mobile carrier can put many people behind one address.
+    anonymous_per_minute: int = 240
+    key_per_minute: int = 1200
+    burst: int = 60
     keys_per_day: int = 3
 
-    anonymous_streams: int = 3
-    key_streams: int = 10
+    anonymous_streams: int = 10
+    key_streams: int = 20
     total_streams: int = 500
     stream_queue: int = 256
     stream_max_seconds: float = 6 * 3600
     heartbeat_seconds: float = 15
-    replay_limit: int = 1000
+    replay_page: int = 1000
