@@ -4,7 +4,7 @@
 
 | Process | Reads | Writes | If it stops |
 |---|---|---|---|
-| `run_producer.py` | RIS Live | Kafka | A hole in the data. It reconnects by itself. |
+| `run_producer.py` | RIS Live, over four connections with a share of the collectors each | Kafka | A hole in the data. It reconnects by itself, and tells the detector which collectors it was deaf to. |
 | `run_consumer.py` | Kafka | `bgp_events`, `bgp_minute_stats`, `bgp_prefix_*` | Catches up from its stored offset. |
 | `run_detector.py` | Kafka, reference files | `events`, `event_log`, `networks`, `routes`, `detector_state` | Open events are closed as `interrupted`; it learns for 15 minutes again. |
 | `run_maintenance.py` | | partitions, retention | Old rows pile up. |

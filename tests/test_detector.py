@@ -373,3 +373,13 @@ def test_after_giving_up_one_late_withdrawal_is_not_news(detector):
     assert [c for _, c in quiet(detector, 140, 22_000)] == ["closed"]
     everyone(detector, T0 + 22_001, peers=range(90, 95), withdraw=OWNED[:1])
     assert quiet(detector, 22_005, 22_400) == []
+
+
+def test_a_lost_connection_is_not_news_about_routes(detector):
+    everyone(detector, T0 + 1, withdraw=OWNED[:1])
+    assert only(quiet(detector, 5, 140))[1] == "opened"
+    # Two of five collectors drop out. The other three still say it is gone.
+    detector.process({"type": "INTERDOMAIN_GAP", "timestamp": T0 + 141, "hosts": ["rrc00.ripe.net", "rrc01.ripe.net"]})
+    assert not [c for _, c in quiet(detector, 142, 300) if c == "closed"]
+    everyone(detector, T0 + 301, announce=OWNED[:1])
+    assert only(detector.tick())[1] == "closed"

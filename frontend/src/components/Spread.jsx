@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { count } from '../format.js'
-import { bulk, layOut } from '../spread.js'
+import { bulk, labels, layOut } from '../spread.js'
 import { LAND, WORLD } from '../world.js'
 
 const PLAY_SECONDS = 6
@@ -19,6 +19,7 @@ export function Spread({ kind, spread, usual }) {
   const knee = Math.max(bulk(times), 0.1)
   const toTime = useCallback((p) => (p <= 0.8 ? (p / 0.8) * knee : knee + ((p - 0.8) / 0.2) * (end - knee)), [knee, end])
   const box = useRef(null)
+  const small = matchMedia('(max-width: 640px)').matches
   const [position, setPosition] = useState(1)
   const [playing, setPlaying] = useState(false)
   const now = position >= 1 ? end : toTime(position)
@@ -64,11 +65,12 @@ export function Spread({ kind, spread, usual }) {
         <path className="land" d={LAND} />
         {blobs.map((blob) => (
           <g key={blob.city}>
+            <title>{`${blob.city}: ${blob.times.length} vantage points`}</title>
             {Math.hypot(blob.x - blob.home.x, blob.y - blob.home.y) > blob.r && <line x1={blob.home.x} y1={blob.home.y} x2={blob.x} y2={blob.y} />}
             {blob.dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r={3.1} data-done={dot.at <= now || undefined} />)}
           </g>
         ))}
-        {blobs.map((blob) => <text key={blob.city} data-small={blob.times.length < 12 || undefined} x={blob.x} y={blob.y + blob.r + 11}>{blob.city}</text>)}
+        {labels(blobs, small ? 21 : 11).map((label) => <text key={label.city} x={label.x} y={label.y}>{label.city}</text>)}
       </svg>
       <div className="spread-bar">
         <button type="button" onClick={() => (playing ? setPlaying(false) : position >= 1 ? play() : setPlaying(true))}>{playing ? 'Pause' : position >= 1 ? 'Play it back' : 'Continue'}</button>

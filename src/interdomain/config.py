@@ -82,3 +82,6 @@ REFERENCE_DIR = Path(os.getenv("REFERENCE_DIR", "data/reference"))
 
 # The detector publishes nothing for this long after a start.
 DETECTOR_WARMUP_SECONDS = float(os.getenv("DETECTOR_WARMUP_SECONDS", "900"))
+
+# RIS Live connections to share the collectors between.
+RIPE_CONNECTIONS = int(os.getenv("RIPE_CONNECTIONS", "4"))

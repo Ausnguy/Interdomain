@@ -64,6 +64,21 @@ function separate(a, b) {
   b.y += (dy / distance) * overlap * (1 - share)
 }
 
+/** Names for the blobs that have room for one, the biggest first. The rest
+ *  keep theirs as a tooltip. */
+export function labels(blobs, size) {
+  const placed = []
+  for (const blob of [...blobs].sort((a, b) => b.times.length - a.times.length)) {
+    const half = blob.city.length * size * 0.27
+    const y = blob.y + blob.r + size
+    const box = { left: blob.x - half, right: blob.x + half, top: y - size * 0.8, bottom: y + size * 0.25 }
+    const hits = (b) => box.left < b.right && box.right > b.left && box.top < b.bottom && box.bottom > b.top
+    const onBlob = blobs.some((b) => b !== blob && hits({ left: b.x - b.r + 2, right: b.x + b.r - 2, top: b.y - b.r + 2, bottom: b.y + b.r - 2 }))
+    if (!onBlob && !placed.some((p) => hits(p.box))) placed.push({ city: blob.city, x: blob.x, y, box })
+  }
+  return placed
+}
+
 /** When the last few stragglers are ignored, how long did it take? */
 export function bulk(times, share = 0.9) {
   const sorted = [...times].sort((a, b) => a - b)

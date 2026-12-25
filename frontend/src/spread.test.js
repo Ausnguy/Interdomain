@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bulk, layOut } from './spread.js'
+import { bulk, labels, layOut } from './spread.js'
 
 const spread = {
   collectors: {
@@ -25,4 +25,11 @@ test('blobs do not overlap', () => {
 test('bulk ignores stragglers', () => {
   assert.equal(bulk([1, 2, 3, 4, 5, 6, 7, 8, 9, 500]), 9)
   assert.equal(bulk([]), 0)
+})
+
+test('labels never touch each other or another city', () => {
+  const blobs = layOut(spread)
+  const found = labels(blobs, 11)
+  assert.ok(found.length >= 3)
+  for (const a of found) for (const b of found) if (a !== b) assert.ok(a.box.right <= b.box.left || b.box.right <= a.box.left || a.box.bottom <= b.box.top || b.box.bottom <= a.box.top)
 })

@@ -298,7 +298,13 @@ class Detector:
             # The session itself went away: its silence says nothing about
             # any particular prefix any more.
             if message.get("state") == "down" and self.peer_asn.pop(peer, None) is not None:
-                self._forget_peer(peer)
+                self._forget_peers({peer})
+            return
+
+        if message.get("type") == "INTERDOMAIN_GAP":
+            # From our own producer: it lost the connection for these.
+            hosts = set(message.get("hosts") or ())
+            self._forget_peers({p for p in self.peer_asn if p.partition(" ")[0] in hosts})
             return
 
         self.tick_peers.add(peer)
@@ -398,16 +404,18 @@ class Detector:
             if event.kind != "flapping":
                 self.pending.append((event, f"Our feed dropped for {gap:.0f}s, so we lost track of this one."))
 
-    def _forget_peer(self, peer: str) -> None:
+    def _forget_peers(self, gone: set[str]) -> None:
         for prefix, peers in self.withdrawn.items():
-            if peers.pop(peer, None) is not None:
+            for peer in gone & peers.keys():
+                del peers[peer]
                 self.dirty.add(prefix)
 
                 if prefix in self.losses:
                     self.losses[prefix].absent.add(peer)
 
         for prefix, claims in self.foreign.items():
-            if claims.pop(peer, None) is not None:
+            for peer in gone & claims.keys():
+                del claims[peer]
                 self.foreign_dirty.add(prefix)
 
     # -- judging -----------------------------------------------------------

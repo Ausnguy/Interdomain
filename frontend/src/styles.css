@@ -97,6 +97,7 @@ footer p:first-child { max-width: 65ch; }
 .head { max-width: 58rem; }
 .lead { max-width: 62ch; margin-top: 0.9rem; font-size: 1.12rem; color: var(--muted); }
 .head button { margin-top: 1.1rem; }
+h1.long { font-size: clamp(1.45rem, 1rem + 1.6vw, 2.1rem); }
 .kind { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; }
 .open { color: var(--loss); font-weight: 600; }
 .open.origin_change { color: var(--origin); }
@@ -220,7 +221,7 @@ details pre { max-height: 340px; margin: 0.7rem 0; }
 .spread[data-kind='visibility_loss'] circle[data-done] { fill: var(--ground); stroke: var(--loss); }
 .spread[data-kind='origin_change'] circle { fill: var(--ground); stroke: var(--muted); }
 .spread[data-kind='origin_change'] circle[data-done] { fill: var(--origin); stroke: var(--origin); }
-.spread text { fill: var(--ink); font-size: 10.5px; text-anchor: middle; paint-order: stroke; stroke: var(--ground); stroke-width: 3px; stroke-linejoin: round; }
+.spread text { fill: var(--ink); font-size: 11px; text-anchor: middle; paint-order: stroke; stroke: var(--ground); stroke-width: 3px; stroke-linejoin: round; }
 .spread-bar { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr) 13.5rem; align-items: center; gap: 1.2rem; margin-top: 0.8rem; }
 .spread-bar p { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
 .spread-bar p span { color: var(--muted); }
@@ -302,7 +303,6 @@ thead th { font-weight: 600; }
   .carried { columns: 1; }
   .spread { margin-inline: -0.6rem; }
   .spread text { font-size: 21px; stroke-width: 5px; }
-  .spread text[data-small] { display: none; }
   .spread-bar { grid-template-columns: 1fr auto; padding-inline: 0.6rem; }
   .spread-bar input { grid-column: 1 / -1; grid-row: 2; }
   .spread figcaption { padding-inline: 0.6rem; }

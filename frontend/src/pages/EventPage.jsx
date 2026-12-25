@@ -85,7 +85,7 @@ export function EventPage() {
     <article className="page event">
       <div className="head">
         <p className="kind"><Mark kind={event.kind} severity="high" /> {KINDS[event.kind].name}, <span className={event.status === 'open' ? `open ${event.kind}` : undefined}>{outcome(event, now)}</span></p>
-        <h1>{event.summary}</h1>
+        <h1 className={event.summary.length > 75 ? 'long' : undefined}>{event.summary}</h1>
         <p><Copy text={location.href} label="Copy link" /></p>
       </div>
       <dl className="facts">
