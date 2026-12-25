@@ -6,6 +6,7 @@ import { Mark } from './Mark.jsx'
 
 const MARK_ROW = 18
 const PER_COLUMN = 4
+const GUTTER = 42 // room for the y axis labels
 const compact = new Intl.NumberFormat('en', { notation: 'compact' })
 
 function useWidth(ref) {
@@ -26,7 +27,7 @@ export function Activity({ activity, live, stale, selected, onSelect }) {
   const small = width > 0 && width < 640
   const columns = small ? 30 : 60
   const height = small ? 110 : 150
-  const step = width / columns
+  const step = (width - GUTTER) / columns
 
   const minutes = useMemo(() => {
     const shown = activity.minutes.slice(-columns)
@@ -45,7 +46,7 @@ export function Activity({ activity, live, stale, selected, onSelect }) {
   const active = hover ?? (selected == null ? null : minutes.findIndex((m) => m.minute === selected))
   const shown = active != null && active >= 0 ? minutes[active] : null
 
-  const columnAt = (event) => Math.max(0, Math.min(columns - 1, Math.floor((event.clientX - box.current.getBoundingClientRect().left) / step)))
+  const columnAt = (event) => Math.max(0, Math.min(columns - 1, Math.floor((event.clientX - box.current.getBoundingClientRect().left - GUTTER) / step)))
 
   const keys = (event) => {
     const from = active != null && active >= 0 ? active : columns - 1
@@ -84,12 +85,12 @@ export function Activity({ activity, live, stale, selected, onSelect }) {
         <svg width={width} height={height + 20} aria-hidden="true">
           {[0.5, 1].map((share) => (
             <g key={share}>
-              <line x1="0" x2={width} y1={height - share * (height - 16)} y2={height - share * (height - 16)} />
-              <text x="0" y={height - share * (height - 16) - 4}>{compact.format(top * share)}{share === 1 && ' updates/min'}</text>
+              <line x1={GUTTER} x2={width} y1={height - share * (height - 16)} y2={height - share * (height - 16)} />
+              <text x="0" y={height - share * (height - 16) + 4}>{compact.format(top * share)}</text>
             </g>
           ))}
           {minutes.map((minute, column) => {
-            const x = column * step + 1
+            const x = GUTTER + column * step + 1
             const w = Math.max(1, step - 2)
             if (minute.announcements == null) return <rect key={minute.minute} className="no-data" x={x} y={16} width={w} height={height - 16} />
             const unit = (height - 16) / top
@@ -102,9 +103,9 @@ export function Activity({ activity, live, stale, selected, onSelect }) {
               </g>
             )
           })}
-          <line className="base" x1="0" x2={width} y1={height} y2={height} />
+          <line className="base" x1={GUTTER} x2={width} y1={height} y2={height} />
           {minutes.map((minute, column) => new Date(minute.minute).getUTCMinutes() % 10 === 0 && column > 0 && column < columns - 1 && (
-            <text key={minute.minute} x={(column + 0.5) * step} y={height + 15} textAnchor="middle">{utcTime(minute.minute)}</text>
+            <text key={minute.minute} x={GUTTER + (column + 0.5) * step} y={height + 15} textAnchor="middle">{utcTime(minute.minute)}</text>
           ))}
         </svg>
       </div>
@@ -114,7 +115,7 @@ export function Activity({ activity, live, stale, selected, onSelect }) {
             key={event.id}
             to={`/event/${event.id}`}
             className="activity-mark"
-            style={{ left: (column + 0.5) * step, top: index * MARK_ROW }}
+            style={{ left: GUTTER + (column + 0.5) * step, top: index * MARK_ROW }}
             title={event.summary}
             tabIndex={-1}
             aria-hidden="true"
@@ -124,11 +125,11 @@ export function Activity({ activity, live, stale, selected, onSelect }) {
           </Link>
         )))}
         {width > 0 && hidden.map((n, column) => n > 0 && (
-          <span key={column} className="activity-more" style={{ left: (column + 0.5) * step, top: PER_COLUMN * MARK_ROW }}>+{n}</span>
+          <span key={column} className="activity-more" style={{ left: GUTTER + (column + 0.5) * step, top: PER_COLUMN * MARK_ROW }}>+{n}</span>
         ))}
       </div>
       <figcaption>
-        <p>{shown ? describe(shown, active) : 'Click a minute to list only the events that started in it.'}</p>
+        <p>{shown ? describe(shown, active) : 'BGP updates per minute. Click a minute to list only the events that started in it.'}</p>
         <ul className="legend">
           <li><i className="key" /> announcements</li>
           <li><i className="key gone" /> withdrawals</li>

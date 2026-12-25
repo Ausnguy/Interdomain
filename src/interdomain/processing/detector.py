@@ -1036,7 +1036,9 @@ def summarise(event: dict) -> str:
         if not dark:
             ending = "now restored" if back else "but broader routes still cover them"
             one = "now restored" if back else "but a broader route still covers it"
-            what = f"all {_count(usual, 'prefix')}" if peak >= usual > 1 else f"{peak:,} of its {_count(usual, 'prefix')}"
+            what = "its only prefix" if usual <= 1 else (
+                f"all {_count(usual, 'prefix')}" if peak >= usual else f"{peak:,} of its {_count(usual, 'prefix')}"
+            )
             return f"{name} withdrew {what}, {ending if peak > 1 else one}."
 
         what = "its only prefix" if usual <= 1 else (
