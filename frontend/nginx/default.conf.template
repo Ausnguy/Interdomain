@@ -26,6 +26,8 @@ server {
     server_name _;
     server_tokens off;
     access_log off;
+    # The default level writes down the address of everyone who hits a limit.
+    error_log /dev/stderr crit;
     root /usr/share/nginx/html;
     client_max_body_size 8k;
     client_body_timeout 10s;
@@ -33,6 +35,43 @@ server {
     gzip on;
     gzip_types text/css application/javascript application/json image/svg+xml;
     gzip_min_length 1024;
+
+    # Our own refusals look like the API's.
+    error_page 413 = @too_large;
+    error_page 429 = @slow_down;
+    error_page 502 504 = @away;
+
+    location @too_large {
+        internal;
+        default_type application/json;
+        include /etc/nginx/headers.conf;
+        return 413 '{"detail": "That is more than we accept."}';
+    }
+
+    location @slow_down {
+        internal;
+        default_type application/json;
+        include /etc/nginx/headers.conf;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Retry-After 5 always;
+        return 429 '{"detail": "Too many requests. Try again in 5s."}';
+    }
+
+    location @away {
+        internal;
+        default_type application/json;
+        include /etc/nginx/headers.conf;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Retry-After 10 always;
+        return 503 '{"detail": "The server is restarting. Try again shortly."}';
+    }
+
+    # For whatever watches this from outside.
+    location = /readyz {
+        limit_req zone=api burst=60 nodelay;
+        proxy_pass http://api:8000;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
 
     location /v1/ {
         limit_req zone=api burst=60 nodelay;
@@ -47,7 +86,7 @@ server {
     }
 
     location ~ ^/v1/(stream|sse)$ {
-        limit_conn streams 30;
+        limit_conn streams 60;
         limit_conn_status 429;
         proxy_pass http://api:8000;
         proxy_http_version 1.1;

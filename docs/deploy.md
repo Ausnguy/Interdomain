@@ -25,13 +25,13 @@ raw rows at about three hours.
 3. Set `TRUSTED_PROXY` to the address nginx sees that proxy connect from (for a
    proxy on the host, that is the gateway of the compose network `outside`:
    `docker network inspect <project>_outside`). Get this wrong and every visitor
-   shares one rate limit. Check: `/v1/me/network` should name your own network.
+   shares one rate limit. Check it: `/v1/me/network` must name the network you
+   are on. If it says `null`, this is not set right.
 4. `docker compose --profile app up -d --build`, and wait for `/readyz`.
 
 ## Afterwards
 
 - Watch `/v1/status` from outside. Alert when `state` isn't `live`.
 - Back up what can't be rebuilt: `pg_dump -t api_keys -t events -t event_log`.
-- To slow down key creation further, set `TURNSTILE_SECRET` and add the widget.
 - Upgrades: `git pull`, then the same `up` command. The detector restarts, so
   open events are closed as `interrupted` and it is quiet for 15 minutes.

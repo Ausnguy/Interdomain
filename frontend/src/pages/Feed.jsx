@@ -243,8 +243,8 @@ export function Feed() {
             <table>
               <thead><tr><td /><th scope="col">No key</th><th scope="col">With a key</th></tr></thead>
               <tbody>
-                <tr><th scope="row">Requests a minute</th><td>60</td><td>600</td></tr>
-                <tr><th scope="row">Open streams</th><td>3</td><td>10</td></tr>
+                <tr><th scope="row">Requests a minute</th><td>240</td><td>1,200</td></tr>
+                <tr><th scope="row">Open streams</th><td>10</td><td>20</td></tr>
               </tbody>
             </table>
             <p>Either way you get every event.</p>

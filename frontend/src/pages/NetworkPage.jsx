@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useOutletContext, useParams } from 'react-router-dom'
 import { useApi } from '../api.js'
 import { Code, Loading, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
@@ -34,7 +34,7 @@ export function NetworkPage() {
   const { data: network, error, reload } = useApi(number == null ? null : `/v1/networks/${number}`)
   const log = useApi(number == null ? null : `/v1/events?asn=${number}&limit=50`, 20_000)
   const pinned = usePinned()
-  const { data: status } = useApi('/v1/status')
+  const { data: status } = useOutletContext()
   const [all, setAll] = useState(false)
   useTitle(network?.name ?? `AS${asn}`)
 

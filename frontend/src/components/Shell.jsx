@@ -4,8 +4,7 @@ import { useApi } from '../api.js'
 import { duration } from '../format.js'
 import { Search } from './Search.jsx'
 
-function Freshness() {
-  const { data, error } = useApi('/v1/status', 10_000)
+function Freshness({ status: { data, error } }) {
   if (error && !data) return <p className="fresh" data-state="offline">Can't reach the server</p>
   if (!data) return <p className="fresh">&nbsp;</p>
   const age = duration(data.feed_age_seconds)
@@ -48,6 +47,8 @@ function Theme() {
 
 export function Shell() {
   const { pathname } = useLocation()
+  // Asked for once here; pages read it with useOutletContext().
+  const status = useApi('/v1/status', 10_000)
   const main = useRef(null)
   const first = useRef(true)
 
@@ -78,10 +79,10 @@ export function Shell() {
           <NavLink to="/about">How it works</NavLink>
         </nav>
         <Search label="Find a network" placeholder="Network, AS number or IP" />
-        <Freshness />
+        <Freshness status={status} />
         <Theme />
       </header>
-      <main id="main" ref={main} tabIndex={-1}><Outlet /></main>
+      <main id="main" ref={main} tabIndex={-1}><Outlet context={status} /></main>
       <footer>
         <p>
           Routing data from <a href="https://ris-live.ripe.net/">RIPE NCC's RIS Live</a>. Not affiliated with, or endorsed by, the RIPE NCC.

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useOutletContext } from 'react-router-dom'
 import { request, useApi } from '../api.js'
 import { Code, Loading, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
@@ -120,7 +120,7 @@ export function Home() {
   const [live, setLive] = useState(null)
   const [arrived, setArrived] = useState([])
   const [more, setMore] = useState({ key: '', pages: [], cursor: undefined, busy: false, error: null })
-  const status = useApi('/v1/status', 10_000)
+  const status = useOutletContext()
   const activity = useApi('/v1/activity', 20_000)
   const path = `/v1/events?limit=50&min_severity=${level}${kind ? `&kind=${kind}` : ''}`
   const log = useApi(path)

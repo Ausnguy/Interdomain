@@ -8,8 +8,9 @@ raises the limits. `/openapi.json` has every parameter.
 | | |
 |---|---|
 | `GET /v1/status` | How fresh the feed is, and totals for the last hour |
-| `GET /v1/events` | Newest first. Filters: `kind`, `min_severity`, `asn`, `prefix`, `country`, `status`. Pages: `limit`, `cursor` |
-| `GET /v1/events/{id}` | One event. Kept for 30 days |
+| `GET /v1/events` | Newest first. Filters: `kind`, `min_severity`, `asn`, `prefix`, `country`, `status`, `since`, `until`. Pages: `limit`, `cursor`. `order=impact` puts the largest first |
+| `GET /v1/events/{id}` | One event. Kept for 30 days. `spread` says when each vantage point saw it, by collector |
+| `GET /v1/events/{id}/card.png` | A picture of it, for link previews |
 | `GET /v1/networks/{asn}` | Name, country, prefixes it normally announces, 30 days of event counts |
 | `GET /v1/prefixes/{prefix}` | Who normally announces it, or space that covers it, and its events |
 | `GET /v1/search?q=` | Networks by name, AS number or IP address |
@@ -34,7 +35,8 @@ Messages have a `type`:
 - `event`: `seq`, `change` (`opened`, `updated`, `closed`) and the whole `event`.
 - `heartbeat`: every 15 seconds without events. `feed_age_seconds` tells a quiet
   internet from a broken feed.
-- `gap`: you asked for more than we keep. Fill in from `/v1/events`.
+- `gap`: you asked for more than we keep. `oldest_seq` is where the log begins.
+  Fill in from `/v1/events`.
 - `subscribed`, `error`: answers to a `subscribe` message.
 
 Over the websocket you can replace the filter without reconnecting:
@@ -45,7 +47,7 @@ Over the websocket you can replace the filter without reconnecting:
 
 Delivery is at least once. Match events on `id`, order them on `seq`.
 
-Close codes: `1013` you were too slow, reconnect with `after`; `1012` we are
+Close codes: `1003` you sent binary; `1013` you were too slow, reconnect with `after`; `1012` we are
 restarting; `4400` bad filter; `4401` bad or revoked key; `4403` opened from
 another website; `4429` too many streams or messages.
 
@@ -53,8 +55,8 @@ another website; `4429` too many streams or messages.
 
 | | No key | Key |
 |---|---|---|
-| Requests a minute | 60 | 600 |
-| Open streams | 3 | 10 |
+| Requests a minute | 240 | 1,200 |
+| Open streams | 10 | 20 |
 
 Over the limit you get `429` with `Retry-After`.
 

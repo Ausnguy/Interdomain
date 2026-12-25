@@ -43,7 +43,8 @@ x-worker-env: &worker-env
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     logging: *logging
     mem_limit: 4g
@@ -59,7 +60,8 @@ services:
     ports:
       # Localhost only: nothing else on the network can reach the database.
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
-    networks: [data]
+    # `outside` only so the port above works; nothing else is reachable by it.
+    networks: [data, outside]
     volumes:
       - interdomain_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -69,11 +71,13 @@ services:
       retries: 10
 
   kafka:
-    image: apache/kafka:4.3.1
+    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     restart: unless-stopped
     logging: *logging
     mem_limit: 2g
-    networks: [data]
+    networks: [data, outside]
 
     ports:
       - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
@@ -164,6 +168,8 @@ services:
       - --forwarded-allow-ips=*
       - --no-access-log
       - --no-server-header
+      # At "info" uvicorn writes down the address of every websocket.
+      - --log-level=warning
       - --ws-max-size=16384
       - --ws-ping-interval=20
       - --ws-ping-timeout=20
@@ -175,7 +181,6 @@ services:
       # The API never gets the owner's password.
       API_DB_PASSWORD: ${API_DB_PASSWORD:?Set API_DB_PASSWORD in .env}
       SITE_ORIGINS: ${SITE_ORIGINS:-http://127.0.0.1:8080,http://localhost:8080}
-      TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
     networks: [data, app]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
@@ -242,8 +247,10 @@ services:
       api: {condition: service_healthy}
 
 networks:
-  # Database and Kafka. The website container is not on it.
+  # Database and Kafka. No way out to the internet, and the website container
+  # is not on it.
   data:
+    internal: true
   app:
     internal: true
   outside:

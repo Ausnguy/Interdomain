@@ -1,4 +1,4 @@
-import { Link, useParams } from 'react-router-dom'
+import { Link, useOutletContext, useParams } from 'react-router-dom'
 import { useApi } from '../api.js'
 import { Code, Loading, NetworkLink, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
@@ -8,7 +8,7 @@ import { useTitle } from '../useTitle.js'
 export function PrefixPage() {
   const prefix = useParams()['*']
   const { data, error, reload } = useApi(`/v1/prefixes/${encodeURI(prefix)}`, 30_000)
-  const { data: status } = useApi('/v1/status')
+  const { data: status } = useOutletContext()
   useTitle(prefix)
   if (error && !data) return <div className="page"><Problem error={error} retry={reload} /></div>
   if (!data) return <div className="page"><Loading what="Looking it up" /></div>
