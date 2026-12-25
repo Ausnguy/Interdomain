@@ -63,6 +63,9 @@ CREATE INDEX idx_routes_origin ON routes (origin_asn);
 
 CREATE TABLE detector_state (
     only_row BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (only_row),
+    -- When this site first started watching. Never changes, so pages can say
+    -- how far back "nothing happened" reaches.
+    recording_since TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     started_at TIMESTAMPTZ NOT NULL,
     heartbeat_at TIMESTAMPTZ NOT NULL,
     last_message_at TIMESTAMPTZ,

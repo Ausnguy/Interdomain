@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { count, country, KINDS, localTime, outcome, RPKI, utcDay, utcTime } from '../format.js'
+import { count, country, KINDS, localTime, outcome, plural, RPKI, utcDay, utcTime } from '../format.js'
 import { useNow } from '../useNow.js'
 import { Mark } from './Mark.jsx'
 
@@ -25,12 +25,42 @@ export function EventRow({ event, isNew }) {
       <div>
         <Link className="row-title" to={`/event/${event.id}`}>{event.summary}</Link>
         <p className="row-facts">
-          <span className={event.status === 'open' ? 'open' : undefined}>{outcome(event, now)}</span>
+          <span className={event.status === 'open' ? `open ${event.kind}` : undefined}>{outcome(event, now)}</span>
           <Agreement event={event} />
           {event.kind === 'origin_change' && <span>RPKI {RPKI[event.rpki]}</span>}
           {event.network.country && <span>{country(event.network.country)}</span>}
         </p>
       </div>
+    </li>
+  )
+}
+
+/** Small routes flapping in the same minute are one line, not a wall. */
+function fold(events) {
+  const rows = []
+  for (const event of events) {
+    const minute = event.started_at.slice(0, 16)
+    const last = rows.at(-1)
+    const small = event.kind === 'flapping' && event.severity === 'low'
+    if (small && last?.minute === minute) last.events.push(event)
+    else rows.push({ key: event.id, minute: small ? minute : null, events: [event] })
+  }
+  return rows
+}
+
+function Row({ row, fresh }) {
+  const [first] = row.events
+  if (row.events.length < 3) return row.events.map((event) => <EventRow key={event.id} event={event} isNew={fresh?.has(event.id)} />)
+  return (
+    <li className="row">
+      <time dateTime={first.started_at}>{utcTime(first.started_at)}</time>
+      <span className="row-mark"><Mark kind="flapping" severity="low" label="Flapping" /></span>
+      <details>
+        <summary className="row-title">{plural(row.events.length, 'network')} started flapping</summary>
+        <ul className="plain folded">
+          {row.events.map((event) => <li key={event.id}><Link to={`/event/${event.id}`}>{event.summary}</Link></li>)}
+        </ul>
+      </details>
     </li>
   )
 }
@@ -49,7 +79,7 @@ export function EventLog({ events, fresh, empty }) {
     <section key={day} aria-label={`Events of ${utcDay(day)}`}>
       <h3 className="day">{utcDay(day)}, UTC</h3>
       <ol className="log">
-        {list.map((event) => <EventRow key={event.id} event={event} isNew={fresh?.has(event.id)} />)}
+        {fold(list).map((row) => <Row key={row.key} row={row} fresh={fresh} />)}
       </ol>
     </section>
   ))

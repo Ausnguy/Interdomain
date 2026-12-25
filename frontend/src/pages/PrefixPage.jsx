@@ -1,13 +1,14 @@
 import { Link, useParams } from 'react-router-dom'
 import { useApi } from '../api.js'
-import { Loading, NetworkLink, Problem } from '../components/Bits.jsx'
+import { Code, Loading, NetworkLink, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
-import { count } from '../format.js'
+import { count, since } from '../format.js'
 import { useTitle } from '../useTitle.js'
 
 export function PrefixPage() {
   const prefix = useParams()['*']
   const { data, error, reload } = useApi(`/v1/prefixes/${encodeURI(prefix)}`, 30_000)
+  const { data: status } = useApi('/v1/status')
   useTitle(prefix)
   if (error && !data) return <div className="page"><Problem error={error} retry={reload} /></div>
   if (!data) return <div className="page"><Loading what="Looking it up" /></div>
@@ -29,9 +30,14 @@ export function PrefixPage() {
       <div className="split">
         <section>
           <h2>Events that touched it</h2>
-          <EventLog events={data.events} empty={<p>None in the last 30 days.</p>} />
+          <EventLog events={data.events} empty={<p>None recorded {since(status?.recording_since)}.</p>} />
         </section>
         <aside>
+          <section className="card">
+            <h2>Get told when it breaks</h2>
+            <p>Events that touch this address space, and nothing else.</p>
+            <Code label="Command to follow this prefix">{`curl -N "${location.origin}/v1/sse?prefix=${data.prefix}&last=5"`}</Code>
+          </section>
           {data.routes.length > 0 && (
             <section className="card">
               <h2>Routes that cover it</h2>

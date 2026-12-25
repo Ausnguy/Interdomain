@@ -6,16 +6,16 @@ import { Search } from './Search.jsx'
 
 function Freshness() {
   const { data, error } = useApi('/v1/status', 10_000)
-  if (error && !data) return <p className="fresh" data-state="offline">can't reach the server</p>
+  if (error && !data) return <p className="fresh" data-state="offline">Can't reach the server</p>
   if (!data) return <p className="fresh">&nbsp;</p>
   const age = duration(data.feed_age_seconds)
   const text = {
-    live: `${age} behind the internet`,
-    learning: 'listening, not judging yet',
-    delayed: `running ${age} late`,
-    offline: data.last_message_at ? `feed stopped ${age} ago` : 'no feed yet',
+    live: `Live, ${age} delay`,
+    learning: 'Listening, not judging yet',
+    delayed: `Running ${age} late`,
+    offline: data.last_message_at ? `Feed stopped ${age} ago` : 'No feed yet',
   }[error ? 'offline' : data.state]
-  return <p className="fresh" data-state={error ? 'offline' : data.state} role="status">{text}</p>
+  return <p className="fresh" data-state={error ? 'offline' : data.state} role={!error && data.state === 'live' ? undefined : 'status'}>{text}</p>
 }
 
 const DARK = '(prefers-color-scheme: dark)'
@@ -43,7 +43,7 @@ function Theme() {
     dispatchEvent(new Event('themechange'))
   }
 
-  return <button type="button" className="quiet theme" onClick={flip}>{dark ? 'Day' : 'Night'}</button>
+  return <button type="button" className="quiet theme" onClick={flip}>{dark ? 'Light mode' : 'Dark mode'}</button>
 }
 
 export function Shell() {

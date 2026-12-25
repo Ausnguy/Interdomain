@@ -9,12 +9,12 @@ STATUS = """
     SELECT
         EXTRACT(EPOCH FROM NOW() - last_message_at)::float,
         EXTRACT(EPOCH FROM NOW() - heartbeat_at)::float,
-        last_message_at, started_at, warming_up, reference_at, peers
+        last_message_at, started_at, warming_up, reference_at, peers, recording_since
     FROM detector_state
 """
 
 HOUR_TOTALS = """
-    SELECT COALESCE(SUM(announcements), 0)::bigint, COALESCE(SUM(withdrawals), 0)::bigint
+    SELECT COALESCE(SUM(announcements), 0)::bigint, COALESCE(SUM(withdrawals), 0)::bigint, COUNT(DISTINCT minute)
     FROM bgp_minute_stats
     WHERE minute >= date_trunc('minute', NOW()) - INTERVAL '59 minutes'
 """
@@ -43,9 +43,17 @@ ACTIVITY = """
 """
 
 
+# How much of a network is affected, weighed by how much that is.
+IMPACT = """
+    severity DESC,
+    COALESCE((body->>'prefixes_gone')::float / GREATEST((body->>'prefixes_usual')::float, 1), 0)
+        * ln(1 + (body->>'prefix_count')::float) DESC,
+"""
+
+
 def status(conn, feed_healthy: bool) -> dict:
     row = conn.execute(STATUS).fetchone()
-    announced, withdrawn = conn.execute(HOUR_TOTALS).fetchone()
+    announced, withdrawn, minutes = conn.execute(HOUR_TOTALS).fetchone()
     recent, still_open = conn.execute(EVENT_TOTALS).fetchone()
 
     if row is None:
@@ -65,8 +73,9 @@ def status(conn, feed_healthy: bool) -> dict:
         "detector_started_at": row[3] if row else None,
         "reference_at": row[5] if row else None,
         "peers_heard": row[6] if row else 0,
+        "recording_since": row[7] if row else None,
         "stream": "up" if feed_healthy else "down",
-        "last_hour": {"announcements": announced, "withdrawals": withdrawn, "events": recent},
+        "last_hour": {"announcements": announced, "withdrawals": withdrawn, "events": recent, "minutes_heard": minutes},
         "open_events": still_open,
     }
 
@@ -107,6 +116,9 @@ def events(
     country: str | None = None,
     is_open: bool | None = None,
     before: tuple[datetime, str] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    by_impact: bool = False,
     limit: int = 50,
 ) -> list[dict]:
     where = ["severity >= %(severity)s"]
@@ -132,13 +144,21 @@ def events(
         where.append("is_open = %(is_open)s")
         values["is_open"] = is_open
 
+    if since:
+        where.append("started_at >= %(since)s")
+        values["since"] = since
+
+    if until:
+        where.append("started_at < %(until)s")
+        values["until"] = until
+
     if before:
         where.append("(started_at, id) < (%(before_at)s, %(before_id)s)")
         values["before_at"], values["before_id"] = before
 
     rows = conn.execute(
         f"SELECT body FROM events WHERE {' AND '.join(where)} "
-        "ORDER BY started_at DESC, id DESC LIMIT %(limit)s",
+        f"ORDER BY {IMPACT if by_impact else ''} started_at DESC, id DESC LIMIT %(limit)s",
         values,
     )
     return [body for (body,) in rows]
@@ -185,7 +205,7 @@ def prefix_origins(conn, prefix: str) -> list[dict]:
         """
         SELECT routes.prefix::text, origin_asn, peers, name, country
         FROM routes LEFT JOIN networks ON networks.asn = origin_asn
-        WHERE prefix >>= %s::inet
+        WHERE prefix >>= %s::inet AND masklen(prefix) > 0
         ORDER BY masklen(prefix) DESC, peers DESC
         LIMIT 50
         """,

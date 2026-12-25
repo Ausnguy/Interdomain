@@ -8,7 +8,7 @@ export function About() {
     <div className="page prose">
       <h1>The internet is a group chat, and everyone talks at once.</h1>
       <p className="lead">About 88,000 networks tell each other which addresses they can reach. The protocol is BGP. There is no central map, only the conversation.</p>
-      <p>When a network drops out of that conversation, its addresses stop existing for everyone else. In October 2021 Facebook did it to itself, and was gone for about six hours. The first public sign was in the routes.</p>
+      <p>When a network drops out of that conversation, its addresses stop existing for everyone else. In October 2021 Facebook did it to itself, and was gone for about six hours.</p>
       <p>The RIPE NCC listens from routers around the world and publishes everything it hears. That is a wonderful thing to give away, and far too much to read. So this site reads it, and writes down the parts that matter.</p>
 
       <h2>What counts as something happening</h2>
@@ -17,7 +17,7 @@ export function About() {
       <h3><Mark kind="origin_change" severity="medium" /> New origin</h3>
       <p>A route announced by a network that doesn't normally announce it, seen by at least 10 vantage points on 3 collectors. We check it against RPKI, the public record of who may announce what. We never call it a hijack, because the route alone can't tell you that.</p>
       <h3><Mark kind="flapping" severity="medium" /> Flapping</h3>
-      <p>A route withdrawn at least four times in ten minutes by at least 20 vantage points each. Usually a bad cable somewhere, having a bad day.</p>
+      <p>A route withdrawn at least four times in ten minutes by at least 20 vantage points each. Often a failing link or a misbehaving router.</p>
 
       <h2>Where it is blind</h2>
       <ul>

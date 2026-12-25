@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { count, KINDS, plural, utcTime } from '../format.js'
-import { grainScale, hang, isWithdrawal, jitter } from '../sieve.js'
+import { grainScale, hang, jitter } from '../sieve.js'
 import { Mark } from './Mark.jsx'
 
 const MARK_ROW = 20
@@ -63,7 +63,7 @@ export function Sieve({ activity, live, stale, selected, onSelect }) {
       const pen = surface.getContext('2d')
       const style = getComputedStyle(surface)
       const sand = style.getPropertyValue('--sand')
-      const gone = style.getPropertyValue('--loss')
+      const gone = style.getPropertyValue('--ink')
       pen.setTransform(ratio, 0, 0, ratio, 0, 0)
       pen.clearRect(0, 0, width, height)
       const size = grain * 0.74
@@ -99,7 +99,7 @@ export function Sieve({ activity, live, stale, selected, onSelect }) {
           const slot = i % across
           const x = x0 + (slot + 0.5 + (jitter(seed, i) - 0.5) * 0.42) * grain
           const y = height - (row + 0.5 + (jitter(i, seed) - 0.5) * 0.3) * grain
-          pen.fillStyle = isWithdrawal(i, total, lost) ? gone : sand
+          pen.fillStyle = i < lost ? gone : sand
           pen.fillRect(x - size / 2, y - size / 2, size, size)
         }
 
@@ -114,7 +114,7 @@ export function Sieve({ activity, live, stale, selected, onSelect }) {
       for (const g of falling.current) {
         if (now < g.at) continue
         const t = (now - g.at) / 520
-        pen.fillStyle = g.gone ? gone : sand
+        pen.fillStyle = sand
         pen.fillRect(g.x, (height - g.floor) * t * t, size, size)
       }
       return falling.current.length > 0
@@ -153,7 +153,6 @@ export function Sieve({ activity, live, stale, selected, onSelect }) {
         at: now + (i / Math.max(total, 1)) * 900,
         x: (columns - 1) * step + 2 + jitter(live.count, i) * (step - 6),
         floor: Math.min(filled, height - 20),
-        gone: isWithdrawal(i, total, Math.round((live.withdrawnSecond / live.second) * total)),
       })
     }
   }, [live, width, scale, across, grain, step, columns, height])
@@ -214,6 +213,7 @@ export function Sieve({ activity, live, stale, selected, onSelect }) {
                 title={event.summary}
                 tabIndex={-1}
                 aria-hidden="true"
+                data-passive={small || undefined}
               >
                 <Mark kind={event.kind} severity={event.severity} />
               </Link>

@@ -1,6 +1,6 @@
 import { CITIES, COLLECTORS } from './world.js'
 
-const GAP = 9.6
+const GAP = 8.1
 const TURN = Math.PI * (3 - Math.sqrt(5))
 
 /**
@@ -20,7 +20,7 @@ export function layOut(spread) {
 
   const blobs = [...cities].map(([city, times]) => {
     const [x, y] = CITIES[city]
-    return { city, home: { x, y }, x, y, r: GAP * 0.56 * Math.sqrt(times.length) + 5, times: times.sort((a, b) => a - b) }
+    return { city, home: { x, y }, x, y, r: GAP * 0.56 * Math.sqrt(times.length) + 4, times: times.sort((a, b) => a - b) }
   })
 
   for (let round = 0; round < 400; round++) {

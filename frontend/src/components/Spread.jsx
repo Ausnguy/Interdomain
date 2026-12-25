@@ -65,7 +65,7 @@ export function Spread({ kind, spread, usual }) {
         {blobs.map((blob) => (
           <g key={blob.city}>
             {Math.hypot(blob.x - blob.home.x, blob.y - blob.home.y) > blob.r && <line x1={blob.home.x} y1={blob.home.y} x2={blob.x} y2={blob.y} />}
-            {blob.dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r={3.7} data-done={dot.at <= now || undefined} />)}
+            {blob.dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r={3.1} data-done={dot.at <= now || undefined} />)}
           </g>
         ))}
         {blobs.map((blob) => <text key={blob.city} data-small={blob.times.length < 12 || undefined} x={blob.x} y={blob.y + blob.r + 11}>{blob.city}</text>)}

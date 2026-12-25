@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directPath, duration, feedQuery, outcome } from './format.js'
-import { grainScale, hang, isWithdrawal } from './sieve.js'
+import { grainScale, hang } from './sieve.js'
 
 test('durations read like a person would say them', () => {
   assert.equal(duration(45), '45 s')
@@ -34,14 +34,6 @@ test('the grain scale fits the window and ignores one freak minute', () => {
   minutes[10].announcements = 40_000_000
   assert.equal(grainScale(minutes, 300), 2000)
   assert.equal(grainScale([], 300), 1000)
-})
-
-test('withdrawal grains are exact in number', () => {
-  for (const [total, gone] of [[300, 21], [7, 7], [100, 0], [13, 5]]) {
-    let n = 0
-    for (let i = 0; i < total; i++) n += isWithdrawal(i, total, gone)
-    assert.equal(n, gone)
-  }
 })
 
 test('marks that do not fit are counted, not dropped silently', () => {

@@ -82,6 +82,7 @@ export function Search({ label, placeholder, large, autoFocus }) {
         maxLength={60}
         autoFocus={autoFocus}
       />
+      <p className="sr" role="status">{listed && searched && hits.length ? `${hits.length} found` : ''}</p>
       {listed && (
         <div className="hits">
           <ul id={`${id}-list`} role="listbox" aria-label="Networks">

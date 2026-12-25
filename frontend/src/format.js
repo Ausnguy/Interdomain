@@ -47,6 +47,9 @@ export const RPKI = {
   invalid_length: 'invalid, too specific',
 }
 
+/** "nothing recorded" only means something with a date on it. */
+export const since = (iso) => (iso ? `since ${utcTime(iso)} UTC on ${utcDay(iso)}` : 'yet')
+
 /** What state an event is in, in a few words. */
 export function outcome(event, now = Date.now()) {
   if (event.status === 'open') {

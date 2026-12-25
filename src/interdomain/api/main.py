@@ -17,12 +17,12 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from psycopg_pool import ConnectionPool, PoolTimeout
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
-from interdomain.api import queries
+from interdomain.api import cards, queries
 from interdomain.api.feed import Client, Filter, Hub, event_message
 from interdomain.api.keys import ApiKey, KeyStore
 from interdomain.api.limits import ConnectionLimiter, RateLimiter, client_bucket
@@ -109,6 +109,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.cache = Cache()
+    app.state.pictures = Cache(max_entries=50)
     app.state.limiter = RateLimiter()
     app.state.streams = ConnectionLimiter(settings.total_streams)
 
@@ -299,10 +300,14 @@ def _routes(app: FastAPI) -> None:
         prefix: Annotated[str | None, Query(max_length=50)] = None,
         country: Annotated[str | None, Query(pattern="^[A-Za-z]{2}$")] = None,
         status: Literal["open", "closed"] | None = None,
+        since: AwareDatetime | None = None,
+        until: AwareDatetime | None = None,
+        order: Literal["newest", "impact"] = "newest",
         cursor: Annotated[str | None, Query(max_length=120)] = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
     ):
-        """Newest first. Pass next_cursor back as cursor for the next page."""
+        """Newest first. Pass next_cursor back as cursor for the next page.
+        order=impact puts the largest first, and has no further pages."""
         arguments = dict(
             kind=kind,
             min_severity=min_severity,
@@ -311,13 +316,15 @@ def _routes(app: FastAPI) -> None:
             country=country.upper() if country else None,
             is_open=None if status is None else status == "open",
             before=_parse_cursor(cursor),
+            since=since,
+            until=until,
+            by_impact=order == "impact",
             limit=limit,
         )
         found = cached(f"events:{arguments}", 2, lambda conn: queries.events(conn, **arguments))
-        return {"events": found, "next_cursor": _cursor(found[-1]) if len(found) == limit else None}
+        return {"events": found, "next_cursor": _cursor(found[-1]) if len(found) == limit and order == "newest" else None}
 
-    @app.get("/v1/events/{event_id}")
-    def event(_caller: Caller, event_id: str):
+    def find_event(event_id: str) -> dict:
         if not re.fullmatch(r"ev_[0-9a-f]{12}", event_id):
             raise HTTPException(404, "No event with that id.")
 
@@ -327,6 +334,23 @@ def _routes(app: FastAPI) -> None:
             raise HTTPException(404, "No event with that id. Events are kept for 30 days.")
 
         return found
+
+    @app.get("/v1/events/{event_id}")
+    def event(_caller: Caller, event_id: str):
+        return find_event(event_id)
+
+    @app.get("/v1/events/{event_id}/card.png", response_class=Response)
+    def event_card(_caller: Caller, event_id: str):
+        """A 1200 by 630 picture of the event, for link previews."""
+        found = find_event(event_id)
+        key = f"card:{event_id}:{found['updated_at']}"
+        image = app.state.pictures.get(key, 600, lambda: cards.picture(found))
+        return Response(image, media_type="image/png", headers={"Cache-Control": "public, max-age=60"})
+
+    @app.get("/preview/event/{event_id}", include_in_schema=False)
+    def event_preview(_caller: Caller, event_id: str):
+        """nginx sends link-preview robots here instead of to the app."""
+        return HTMLResponse(cards.page(find_event(event_id), settings.site))
 
     @app.get("/v1/networks/{asn}")
     def network(_caller: Caller, asn: int):

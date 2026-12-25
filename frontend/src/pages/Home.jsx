@@ -1,20 +1,31 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { request, useApi } from '../api.js'
 import { Code, Loading, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
+import { Mark } from '../components/Mark.jsx'
 import { Search } from '../components/Search.jsx'
 import { Sieve } from '../components/Sieve.jsx'
-import { count, duration, KINDS, plural, utcTime } from '../format.js'
+import { count, country, duration, KINDS, outcome, plural, utcTime } from '../format.js'
 import { useFeed } from '../live.js'
 import { pin, usePinned } from '../pinned.js'
 import { useNow } from '../useNow.js'
 import { useTitle } from '../useTitle.js'
 
-function Headline({ status }) {
-  if (!status) return <h1>&nbsp;</h1>
-  const { announcements, withdrawals, events } = status.last_hour
+function Headline({ status, error, retry }) {
+  if (!status) {
+    return error ? (
+      <>
+        <h1>We can't reach our own server.</h1>
+        <p className="lead">{error.message} The page tries again by itself.</p>
+        <p><button type="button" onClick={retry}>Try now</button></p>
+      </>
+    ) : <h1>&nbsp;</h1>
+  }
+  const { announcements, withdrawals, events, minutes_heard: minutes } = status.last_hour
   const updates = announcements + withdrawals
+  // Never claim an hour we did not hear.
+  const span = minutes >= 58 ? 'the last hour' : `${plural(minutes, 'minute')} of listening`
 
   if (status.state === 'offline') {
     return (
@@ -30,14 +41,35 @@ function Headline({ status }) {
   return (
     <>
       <h1>
-        {count(updates)} routing updates in the last hour. {events ? `${count(events)} ${events === 1 ? 'thing' : 'things'} actually happened.` : status.state === 'learning' ? 'Give us a minute to understand them.' : 'Nothing worth waking anyone for.'}
+        {count(updates)} routing updates in {span}. {events ? `${count(events)} ${events === 1 ? 'thing' : 'things'} actually happened.` : status.state === 'learning' ? 'Give us a minute to understand them.' : 'None of it crossed our thresholds.'}
       </h1>
       <p className="lead">
         {status.state === 'learning'
           ? 'The detector just started. It listens for 15 minutes before it says anything, so the first events are on their way.'
-          : 'BGP is how networks tell each other where everything is. It never stops talking. We read all of it and keep the parts where something broke.'}
+          : 'BGP is how networks tell each other where everything is. It never stops talking. We read what the RIPE collectors hear, and keep the parts where something broke.'}
       </p>
     </>
+  )
+}
+
+/** Open events that matter most, by how much of a network they hit. */
+function Biggest() {
+  const now = useNow()
+  const { data } = useApi('/v1/events?status=open&min_severity=medium&order=impact&limit=3', 20_000)
+  if (!data?.events.length) return null
+  return (
+    <section className="biggest" aria-labelledby="biggest">
+      <h2 id="biggest">Biggest right now</h2>
+      <ol>
+        {data.events.map((event) => (
+          <li key={event.id}>
+            <Mark kind={event.kind} severity="high" label={KINDS[event.kind].name} />
+            <Link to={`/event/${event.id}`}>{event.summary}</Link>
+            <p>{outcome(event, now)}{event.network.country && `, ${country(event.network.country)}`}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
   )
 }
 
@@ -53,10 +85,10 @@ function YourNetwork() {
       <section className="card" aria-labelledby="you">
         <h2 id="you">{pinned.name}</h2>
         <p>
-          {!data ? 'Checking…' : !last ? 'Nothing from us in the last 30 days.' : last.status === 'open' ? (
+          {!data ? 'Checking…' : !last ? 'Nothing recorded about it so far.' : last.status === 'open' ? (
             <>Something is going on. <Link to={`/event/${last.id}`}>{last.summary}</Link></>
           ) : (
-            <>Fine right now. Last event {duration((now - Date.parse(last.started_at)) / 1000)} ago: <Link to={`/event/${last.id}`}>{last.summary}</Link></>
+            <>No open events. The last one was {duration((now - Date.parse(last.started_at)) / 1000)} ago: <Link to={`/event/${last.id}`}>{last.summary}</Link></>
           )}
         </p>
         <p className="card-actions">
@@ -134,7 +166,15 @@ export function Home() {
     return { ...activity.data, events: [...activity.data.events, ...arrived.map((m) => m.event).filter((e) => !known.has(e.id))] }
   }, [activity.data, arrived])
 
-  const visible = minute ? rows.filter((e) => e.started_at.slice(0, 16) === minute.slice(0, 16)) : rows
+  // A minute may hold events the list has not loaded, so ask for exactly it.
+  const from = minute && new Date(minute).toISOString()
+  const picked = useApi(minute ? `${path}&limit=100&since=${from}&until=${new Date(Date.parse(minute) + 60_000).toISOString()}`.replace('limit=50&', '') : null)
+  const visible = minute ? picked.data?.events : rows
+  const title = useRef(null)
+  const showEverything = () => {
+    setMinute(null)
+    title.current.focus()
+  }
   const cursor = more.key === path && more.pages.length ? more.cursor : log.data?.next_cursor
 
   const loadMore = async () => {
@@ -149,16 +189,18 @@ export function Home() {
 
   return (
     <div className="page">
-      <div className="head"><Headline status={status.data} /></div>
+      <div className="head"><Headline status={status.data} error={status.error} retry={status.reload} /></div>
       {picture ? (
         <Sieve activity={picture} live={live} stale={status.data?.state === 'offline'} selected={minute} onSelect={setMinute} />
-      ) : activity.error ? <Problem error={activity.error} retry={activity.reload} /> : <div className="sieve-wait" />}
+      ) : <div className="sieve-wait" />}
+
+      <Biggest />
 
       <div className="split">
         <section aria-labelledby="log-title">
           <div className="log-head">
-            <h2 id="log-title">{minute ? `Started at ${utcTime(minute)} UTC` : 'What happened'}</h2>
-            {minute && <button type="button" className="quiet" onClick={() => setMinute(null)}>Show every minute</button>}
+            <h2 id="log-title" ref={title} tabIndex={-1}>{minute ? `Started at ${utcTime(minute)} UTC` : 'What happened'}</h2>
+            {minute && <button type="button" className="quiet" onClick={showEverything}>Show every minute</button>}
             <div className="filters">
               <label>
                 <span className="sr">Kind of event</span>
@@ -177,13 +219,16 @@ export function Home() {
           </div>
           <div className="arrivals" aria-live="polite">
             {waiting.length > 0 && !minute && (
-              <button type="button" onClick={() => setAdmitted((old) => new Set([...old, ...waiting.map((e) => e.id)]))}>
+              <button type="button" onClick={() => {
+                setAdmitted((old) => new Set([...old, ...waiting.map((e) => e.id)]))
+                title.current.focus()
+              }}>
                 Show {plural(waiting.length, 'new event')}
               </button>
             )}
             {feed === 'down' && <p>The live connection dropped. Reconnecting, and nothing will be missed.</p>}
           </div>
-          {log.error && !log.data ? <Problem error={log.error} retry={log.reload} /> : !log.data ? <Loading what="Fetching the log" /> : (
+          {(log.error && !log.data) || picked.error ? status.data && <Problem error={log.error ?? picked.error} retry={log.reload} /> : !log.data || !visible ? <Loading what="Fetching the log" /> : (
             <EventLog
               events={visible}
               fresh={admitted}
@@ -196,7 +241,7 @@ export function Home() {
         <aside>
           <YourNetwork />
           <section className="card" aria-labelledby="take">
-            <h2 id="take">Take it with you</h2>
+            <h2 id="take">Get this as a feed</h2>
             <p>The same events, pushed the second we know. No account needed.</p>
             <Code label="Command to follow the feed">{`curl -N ${location.origin}/v1/sse?last=5`}</Code>
             <p className="card-actions"><Link to="/feed">Filter it, or use a websocket</Link></p>

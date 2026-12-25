@@ -245,9 +245,9 @@ export function Feed() {
               <tbody>
                 <tr><th scope="row">Requests a minute</th><td>60</td><td>600</td></tr>
                 <tr><th scope="row">Open streams</th><td>3</td><td>10</td></tr>
-                <tr><th scope="row">Events you get</th><td>all</td><td>all</td></tr>
               </tbody>
             </table>
+            <p>Either way you get every event.</p>
             <KeyForm />
           </section>
         </aside>

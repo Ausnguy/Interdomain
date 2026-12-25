@@ -3,12 +3,12 @@ import { Link, useParams } from 'react-router-dom'
 import { useApi } from '../api.js'
 import { Code, Loading, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
-import { count, country, duration, plural, utcDay } from '../format.js'
+import { count, country, duration, plural, since, utcDay } from '../format.js'
 import { pin, usePinned } from '../pinned.js'
 import { useNow } from '../useNow.js'
 import { useTitle } from '../useTitle.js'
 
-function Month({ days }) {
+function Month({ days, since: began }) {
   const byDate = new Map(days.map((d) => [d.date, d]))
   const today = useNow()
   const cells = Array.from({ length: 30 }, (_, index) => {
@@ -20,9 +20,9 @@ function Month({ days }) {
   return (
     <figure className="month">
       <div aria-hidden="true">
-        {cells.map((cell) => <i key={cell.date} data-severity={cell.severity} title={`${utcDay(cell.date)}: ${plural(cell.events ?? 0, 'event')}`} />)}
+        {cells.map((cell) => <i key={cell.date} data-severity={cell.severity} data-unknown={(began && cell.date < began.slice(0, 10)) || undefined} title={`${utcDay(cell.date)}: ${plural(cell.events ?? 0, 'event')}`} />)}
       </div>
-      <figcaption>{plural(total, 'event')} on {plural(days.length, 'day')} of the last 30.</figcaption>
+      <figcaption>{plural(total, 'event')} on {plural(days.length, 'day')} of the last 30.{began && today - Date.parse(began) < 30 * 86_400_000 ? ` We have been watching ${since(began)}.` : ''}</figcaption>
     </figure>
   )
 }
@@ -34,6 +34,7 @@ export function NetworkPage() {
   const { data: network, error, reload } = useApi(number == null ? null : `/v1/networks/${number}`)
   const log = useApi(number == null ? null : `/v1/events?asn=${number}&limit=50`, 20_000)
   const pinned = usePinned()
+  const { data: status } = useApi('/v1/status')
   const [all, setAll] = useState(false)
   useTitle(network?.name ?? `AS${asn}`)
 
@@ -78,11 +79,11 @@ export function NetworkPage() {
         <p className="kind"><span><span className="code">AS{number}</span>{network.country && `, registered in ${country(network.country)}`}</span></p>
         <h1>{network.name}</h1>
         <p className="lead">
-          {!log.data ? 'Checking its routes.' : open.length ? open[0].summary : last ? `No open events. The last one was ${duration((now - Date.parse(last.started_at)) / 1000)} ago.` : 'Nothing on file. From where we stand, its routes are fine.'}
+          {!log.data ? 'Checking its routes.' : open.length ? open[0].summary : last ? `No open events. The last one was ${duration((now - Date.parse(last.started_at)) / 1000)} ago.` : `We have recorded nothing about it ${since(status?.recording_since)}.`}
         </p>
         <p><button type="button" onClick={() => pin(isPinned ? null : network)} aria-pressed={isPinned}>{isPinned ? 'Unpin from the live page' : 'Pin to the live page'}</button></p>
       </div>
-      {network.days.length > 0 && <Month days={network.days} />}
+      {network.days.length > 0 && <Month days={network.days} since={status?.recording_since} />}
       <div className="split">
         <div>
           {!quiet && (

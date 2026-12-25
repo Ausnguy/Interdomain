@@ -118,6 +118,7 @@ def store(owner, *events, change="opened"):
 def test_status_is_honest_without_a_detector(client):
     answer = client.get("/v1/status").json()
     assert answer["state"] == "offline" and answer["feed_age_seconds"] is None
+    assert answer["recording_since"] is None and answer["last_hour"]["minutes_heard"] == 0
 
 
 def test_missing_minutes_are_null_not_zero(client):
@@ -138,12 +139,37 @@ def test_events_filter_and_paginate(client, owner):
     assert not client.get("/v1/events?prefix=203.0.113.0/24").json()["events"]
 
 
+def test_events_by_time_and_impact(client, owner):
+    who = {"network": {"asn": 8, "name": "Eight", "country": "SE"}, "prefixes_usual": 10}
+    small = body(**who, started_at="2026-01-01T10:00:30Z", prefixes_gone=1)
+    large = body(**who, started_at="2026-01-01T09:59:59Z", prefixes_gone=9, prefix_count=9)
+    store(owner, small, large)
+
+    def ids(query):
+        return [e["id"] for e in client.get(f"/v1/events?asn=8{query}").json()["events"]]
+
+    assert ids("") == [small["id"], large["id"]]
+    assert ids("&order=impact") == [large["id"], small["id"]]
+    assert ids("&since=2026-01-01T10:00:00Z&until=2026-01-01T10:01:00Z") == [small["id"]]
+    assert client.get("/v1/events?since=yesterday").status_code == 422
+
+
 def test_one_event(client, owner):
     event = body()
     store(owner, event)
     assert client.get(f"/v1/events/{event['id']}").json() == {**event, "spread": None}
     assert client.get("/v1/events/ev_000000000000").status_code == 404
     assert client.get("/v1/events/nonsense").status_code == 404
+
+
+def test_link_previews(client, owner):
+    event = body(summary='<script>alert("x")</script> & Sons lost 1 of 2 prefixes.', peers=3)
+    store_changes(owner, [(event, event["prefixes"], "opened", {"prefix": "192.0.2.0/24", "started_at": event["started_at"], "collectors": {"rrc00": [0, 1], "rrc23": [2], "rrc99": [3]}})])
+    picture = client.get(f"/v1/events/{event['id']}/card.png")
+    assert picture.headers["content-type"] == "image/png" and picture.content[:8] == b"\x89PNG\r\n\x1a\n"
+    page = client.get(f"/preview/event/{event['id']}").text
+    assert "<script>" not in page and "&lt;script&gt;" in page and f"/v1/events/{event['id']}/card.png" in page
+    assert client.get("/v1/events/ev_000000000000/card.png").status_code == 404
 
 
 def test_networks_prefixes_and_search(client):

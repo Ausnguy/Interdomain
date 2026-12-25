@@ -11,6 +11,8 @@ def _origins() -> frozenset[str]:
 class ApiSettings:
     # Pages allowed to open the websocket and to create keys from a browser.
     site_origins: frozenset[str] = field(default_factory=_origins)
+    # The address to put in links. The first of SITE_ORIGINS.
+    site: str = field(default_factory=lambda: os.getenv("SITE_ORIGINS", "http://127.0.0.1:5173").split(",")[0].strip().rstrip("/"))
     # When set, creating a key needs a solved Cloudflare Turnstile challenge.
     turnstile_secret: str = field(default_factory=lambda: os.getenv("TURNSTILE_SECRET", ""))
 

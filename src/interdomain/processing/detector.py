@@ -728,11 +728,11 @@ def summarise(event: dict) -> str:
             "invalid_origin": "RPKI says it shouldn't.",
             "invalid_length": "RPKI says the prefix is too specific.",
             "valid": "RPKI says that's fine.",
-            "not_found": "RPKI has no opinion.",
+            "not_found": "No RPKI record covers it.",
         }[event["rpki"]]
         return f"{other} is announcing {_count(event['prefix_count'], 'prefix')} that normally belong{'s' * (event['prefix_count'] == 1)} to {name.rstrip('.')}. {verdict}"
 
-    return f"{name} has {_count(event['prefix_count'], 'prefix')} that won't sit still."
+    return f"{name} has {_count(event['prefix_count'], 'prefix')} flapping."
 
 
 def run(detector: Detector, messages: Iterable[dict], interval: float = 5.0):

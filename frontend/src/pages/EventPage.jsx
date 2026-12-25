@@ -40,7 +40,7 @@ function Path({ event }) {
       {event.same_operator_hint && <p>The two names look like one company. Probably housekeeping.</p>}
       {event.as_path.length > 0 && (
         <>
-          <h3>One path we saw</h3>
+          <h3>One path we saw, {plural(event.as_path.length, 'network')} long</h3>
           <ol className="path">
             {event.as_path.map((hop, index) => (
               <li key={index} data-end={index === event.as_path.length - 1 || undefined}><Link to={`/as/${hop.asn}`}>{hop.name}</Link> <span className="code">AS{hop.asn}</span></li>
@@ -75,8 +75,9 @@ export function EventPage() {
   return (
     <article className="page event">
       <div className="head">
-        <p className="kind"><Mark kind={event.kind} severity="high" /> {KINDS[event.kind].name}, <span className={event.status === 'open' ? 'open' : undefined}>{outcome(event, now)}</span></p>
+        <p className="kind"><Mark kind={event.kind} severity="high" /> {KINDS[event.kind].name}, <span className={event.status === 'open' ? `open ${event.kind}` : undefined}>{outcome(event, now)}</span></p>
         <h1>{event.summary}</h1>
+        <p><Copy text={location.href} label="Copy link" /></p>
       </div>
       <dl className="facts">
         <div><dt>Network</dt><dd><NetworkLink network={event.network} withCountry /></dd></div>

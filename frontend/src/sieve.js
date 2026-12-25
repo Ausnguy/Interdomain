@@ -17,12 +17,6 @@ export function jitter(a, b) {
   return x - Math.floor(x)
 }
 
-/** Which grains of a column are withdrawals: spread evenly, exact in number. */
-export function isWithdrawal(index, total, withdrawals) {
-  if (!withdrawals) return false
-  return Math.floor(((index + 1) * withdrawals) / total) > Math.floor((index * withdrawals) / total)
-}
-
 /** Stack marks below the line: worst first, then as many as fit. */
 export function hang(events, start, columns, perColumn) {
   const piles = Array.from({ length: columns }, () => [])
