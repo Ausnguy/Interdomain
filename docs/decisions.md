@@ -43,7 +43,7 @@ difference between 1.3 GB and something that needs a cluster."
 ## 4. A pure detector
 
 **The idea.** `detector.py` does no input or output and takes its clock from the
-messages. The same code runs live, over a recording at 70 times real speed, and
+messages. The same code runs live, over a recording at about 20 times real speed, and
 in tests that build a fake outage in a few lines.
 
 **Say it:** "Time is an input. That made a streaming algorithm testable like a
