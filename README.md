@@ -52,7 +52,8 @@ flowchart LR
   transaction as the data, and recognises a batch whose commit it never heard
   back about.
 
-More in [docs/architecture.md](docs/architecture.md). The API is described in
+More in [docs/architecture.md](docs/architecture.md), and the reasons in
+[docs/decisions.md](docs/decisions.md). The API is described in
 [docs/api.md](docs/api.md).
 
 ## Run it

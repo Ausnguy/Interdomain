@@ -3,6 +3,29 @@
 Compiled from read-only audits and research. Web-sourced claims (free-tier terms, pricing, paper results) are
 second-hand and need checking against official pages. Effort is rough, for one developer working part-time.
 
+## Where it stands (December 2026)
+
+Phases 0 to 3 are done, on their way to a first public release: the pipeline is
+safe to restart, everything runs in hardened containers, there is a versioned API
+with keys, limits and a resumable feed, and events are detected against RIPE and
+RPKI data. Differences from the plan below: detection lives in its own process
+instead of the database writer, and the baseline comes from RIPE's RIS whois dump.
+
+Before release:
+
+- Ask the RIPE NCC about running a public service on RIS Live (docs/deploy.md).
+- Choose the machine and the domain. Nightly backup of keys and events.
+- Watch the feed for a week and tune the thresholds on what was wrong.
+
+Then, in the order an on-call engineer would want it:
+
+1. Current state of any prefix, not only of the broken ones.
+2. What events of the same minute have in common, such as a shared upstream.
+3. The raw updates behind an event.
+4. Webhooks for a watched network.
+
+Phase 4 (explainer) and phase 5 (history layer) are unchanged.
+
 ## Goal
 
 A BGP observability platform that detects hijacks and leaks and explains them, built on a real streaming data
