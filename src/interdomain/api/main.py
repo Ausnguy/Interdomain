@@ -657,7 +657,7 @@ def _routes(app: FastAPI) -> None:
         address = _address(websocket)
 
         try:
-            _throttle(app, f"connect:{client_bucket(address)}", 20 / 60, 10)
+            _throttle(app, f"connect:{client_bucket(address)}", 1, 30)
             key = await asyncio.to_thread(identify, app, websocket.headers.get("authorization"), address)
             wanted, after, pulse = stream_filter(websocket.query_params)
         except HTTPException as exc:

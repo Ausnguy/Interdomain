@@ -233,7 +233,7 @@ export function Home() {
             <EventLog
               events={visible}
               fresh={admitted}
-              empty={minute ? <p>Nothing started in that minute.</p> : <p>{level === 'medium' ? 'Nothing big so far. Everything has the small ones.' : 'Quiet. BGP is still noisy, but nothing crossed our thresholds.'}</p>}
+              empty={minute ? <p>Nothing started in that minute.</p> : <p>{level === 'medium' ? 'Nothing big so far. Choose Everything to see the small ones.' : 'Quiet. BGP is still noisy, but nothing crossed our thresholds.'}</p>}
             />
           )}
           {!minute && cursor && <button type="button" onClick={loadMore} disabled={more.busy}>{more.busy ? 'Loading older events' : 'Load older events'}</button>}
