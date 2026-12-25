@@ -95,12 +95,21 @@ class Client:
     filter: Filter
     pulse: bool = False
     key_id: str | None = None
-    # Set when the client must go: (websocket close code, reason).
-    closed: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+    # Why the client must go: (websocket close code, reason).
+    verdict: tuple[int, str] | None = None
+    _gone: asyncio.Event = field(default_factory=asyncio.Event)
 
     def drop(self, code: int, reason: str) -> None:
-        if not self.closed.done():
-            self.closed.set_result((code, reason))
+        if self.verdict is None:
+            self.verdict = (code, reason)
+            self._gone.set()
+
+            # Wake whoever is waiting for the next message.
+            if self.queue.empty():
+                self.queue.put_nowait((-1, ""))
+
+    async def gone(self) -> None:
+        await self._gone.wait()
 
 
 def event_message(seq: int, change: str, event: dict) -> dict:
@@ -151,11 +160,15 @@ class Hub:
                     delay = 1.0
 
                     while not self._stop.is_set():
-                        for notice in conn.notifies(timeout=1.0):
+                        # The generator holds the connection's lock, so it has
+                        # to finish before the same connection can run a query.
+                        for notice in list(conn.notifies(timeout=1.0, stop_after=1)):
                             if notice.channel == PULSE_CHANNEL:
                                 loop.call_soon_threadsafe(self._pulse, json.loads(notice.payload))
-                            else:
-                                self._catch_up(conn, loop)
+
+                        # Asked every time, notified or not: the log is the
+                        # truth and a notification only says when to look.
+                        self._catch_up(conn, loop)
 
             except (psycopg.Error, OSError) as exc:
                 self.healthy = False

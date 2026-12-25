@@ -79,6 +79,24 @@ def activity(conn, minutes: int) -> list[dict]:
     ]
 
 
+def marks(conn, minutes: int) -> list[dict]:
+    """The events of the same window, small enough to draw all of them."""
+    rows = conn.execute(
+        """
+        SELECT id, kind, body->>'severity', is_open, started_at, body->>'summary'
+        FROM events
+        WHERE started_at >= date_trunc('minute', NOW()) - make_interval(mins => %s - 1)
+        ORDER BY severity DESC, started_at DESC
+        LIMIT 400
+        """,
+        (minutes,),
+    )
+    return [
+        {"id": i, "kind": kind, "severity": severity, "open": is_open, "started_at": at, "summary": summary}
+        for i, kind, severity, is_open, at, summary in rows
+    ]
+
+
 def events(
     conn,
     *,

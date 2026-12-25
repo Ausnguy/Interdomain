@@ -660,10 +660,15 @@ class Detector:
             body["new_origin"] = self.network(event.other_asn)
             body["rpki"] = event.rpki
             body["same_operator_hint"] = self.same_operator(event.asn, event.other_asn)
-            body["as_path"] = event.path
+            body["as_path"] = [self.network(asn) for asn in collapse(event.path)]
 
         body["summary"] = summarise(body)
         return body
+
+
+def collapse(path: list[int]) -> list[int]:
+    """The path without prepending: repeated hops counted once."""
+    return [asn for index, asn in enumerate(path) if index == 0 or asn != path[index - 1]]
 
 
 def _count(number: int, noun: str) -> str:

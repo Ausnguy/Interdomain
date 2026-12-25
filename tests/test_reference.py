@@ -1,0 +1,54 @@
+import pytest
+
+from interdomain.processing.reference import Rpki, parse_as_names, parse_ris_whois
+
+
+def test_ris_whois_keeps_every_origin_and_skips_the_rest():
+    routes = parse_ris_whois(["% comment\n", "\n", "1\t10.0.0.0/8\t300\n", "2\t10.0.0.0/8\t12\n", "{3,4}\t10.1.0.0/16\t9\n"])
+    assert routes == {"10.0.0.0/8": {1: 300, 2: 12}}
+
+
+@pytest.mark.parametrize(
+    "line, name, country",
+    [
+        ("13335 CLOUDFLARENET - Cloudflare, Inc., US", "Cloudflare, Inc.", "US"),
+        ("8359 MTS MTS PJSC, RU", "MTS MTS PJSC", "RU"),
+        ("8997 ASN-SPBNIT Some Telecom JSC, RU", "Some Telecom JSC", "RU"),
+        ("7 UK-MOD, GB", "UK-MOD", "GB"),
+        ("9 NOCOUNTRY", "NOCOUNTRY", None),
+        ("10 UNKNOWN - Whoever, ZZ", "Whoever", None),
+    ],
+)
+def test_as_names(line, name, country):
+    network = next(iter(parse_as_names([line]).values()))
+    assert (network.name, network.country) == (name, country)
+
+
+@pytest.fixture
+def rpki():
+    return Rpki.from_roas(
+        [
+            {"asn": 1, "prefix": "192.0.2.0/24", "maxLength": 24},
+            {"asn": "AS2", "prefix": "2001:db8::/32", "maxLength": 40},
+            {"asn": 0, "prefix": "198.51.100.0/24", "maxLength": 24},
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix, origin, state",
+    [
+        ("192.0.2.0/24", 1, "valid"),
+        ("192.0.2.0/24", 9, "invalid_origin"),
+        ("192.0.2.128/25", 1, "invalid_length"),
+        ("192.0.2.128/25", 9, "invalid_origin"),
+        ("203.0.113.0/24", 1, "not_found"),
+        ("192.0.0.0/16", 1, "not_found"),
+        ("2001:db8:100::/40", 2, "valid"),
+        ("2001:db8:100::/48", 2, "invalid_length"),
+        # AS0 means nobody may announce it.
+        ("198.51.100.0/24", 1, "invalid_origin"),
+    ],
+)
+def test_route_origin_validation(rpki, prefix, origin, state):
+    assert rpki.validate(prefix, origin)[0] == state

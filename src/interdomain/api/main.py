@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
 
+import anyio
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
@@ -281,8 +282,13 @@ def _routes(app: FastAPI) -> None:
 
     @app.get("/v1/activity")
     def activity(_caller: Caller, minutes: Annotated[int, Query(ge=5, le=180)] = 60):
-        """Updates per minute. A null minute is a gap in our data."""
-        return cached(f"activity:{minutes}", 5, lambda conn: queries.activity(conn, minutes))
+        """Updates per minute, and the events that started in them. A null
+        minute is a gap in our data."""
+        return cached(
+            f"activity:{minutes}",
+            5,
+            lambda conn: {"minutes": queries.activity(conn, minutes), "events": queries.marks(conn, minutes)},
+        )
 
     @app.get("/v1/events")
     def events(
@@ -423,8 +429,17 @@ def _routes(app: FastAPI) -> None:
             "countries": params.getlist("country"),
         }
         wanted = Filter(**lists, min_severity=params.get("min_severity") or "low")
-        after = params.get("after")
-        return wanted, int(after) if after else None, params.get("pulse") in ("1", "true")
+        after, last = params.get("after"), params.get("last")
+
+        if after:
+            after = int(after)
+        elif last:
+            # Start with the newest few, for people trying it out.
+            after = max(0, app.state.hub.latest_seq - min(max(int(last), 0), 100))
+        else:
+            after = None
+
+        return wanted, after, params.get("pulse") in ("1", "true")
 
     def replay(after: int, wanted: Filter, up_to: int) -> tuple[list[tuple[int, str]], bool]:
         with app.state.pool.connection() as conn:
@@ -472,27 +487,14 @@ def _routes(app: FastAPI) -> None:
 
             deadline = time.monotonic() + settings.stream_max_seconds
 
-            while not client.closed.done():
+            while client.verdict is None:
                 if time.monotonic() > deadline:
                     client.drop(1000, "Six hours is the limit for one connection. Reconnect to carry on.")
                     break
 
-                getter = asyncio.ensure_future(client.queue.get())
-                done, _ = await asyncio.wait(
-                    {getter, client.closed}, timeout=settings.heartbeat_seconds, return_when=asyncio.FIRST_COMPLETED
-                )
-
-                if getter in done:
-                    seq, text = getter.result()
-
-                    # Joined before the replay, so a few may be queued twice.
-                    if seq == 0 or seq > sent:
-                        yield text
-                    continue
-
-                getter.cancel()
-
-                if not done:
+                try:
+                    seq, text = await asyncio.wait_for(client.queue.get(), settings.heartbeat_seconds)
+                except asyncio.TimeoutError:
                     pulse_age = time.monotonic() - hub.last_pulse_at if hub.last_pulse else None
                     yield json.dumps(
                         {
@@ -501,6 +503,11 @@ def _routes(app: FastAPI) -> None:
                             "feed_age_seconds": round(pulse_age, 1) if pulse_age is not None else None,
                         }
                     )
+                    continue
+
+                # Joined before the replay, so a few may be queued twice.
+                if client.verdict is None and (seq == 0 or seq > sent):
+                    yield text
         finally:
             hub.clients.discard(client)
 
@@ -519,7 +526,7 @@ def _routes(app: FastAPI) -> None:
         except ValidationError as exc:
             raise HTTPException(422, exc.errors()[0]["msg"]) from None
         except ValueError:
-            raise HTTPException(422, "after must be a number.") from None
+            raise HTTPException(422, "after and last must be numbers.") from None
 
         bucket = admit(key, _address(request))
 
@@ -568,7 +575,7 @@ def _routes(app: FastAPI) -> None:
         except ValidationError as exc:
             return await refuse(4400, exc.errors()[0]["msg"][:120])
         except ValueError:
-            return await refuse(4400, "after must be a number.")
+            return await refuse(4400, "after and last must be numbers.")
         except (PoolTimeout, psycopg.Error):
             return await refuse(1013, "The database is not answering. Try again shortly.")
 
@@ -616,23 +623,22 @@ def _routes(app: FastAPI) -> None:
 
         try:
             await websocket.accept()
-            tasks = {asyncio.create_task(listen()), asyncio.create_task(talk())}
 
-            try:
-                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            async with anyio.create_task_group() as group:
 
-                for task in done:
-                    task.result()
+                async def until_done(work) -> None:
+                    """Whichever of these ends first ends the connection."""
+                    try:
+                        await work()
+                    except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError):
+                        pass  # the other side is gone
+                    finally:
+                        group.cancel_scope.cancel()
 
-                # listen() can end by asking for a close; let talk() see it.
-                code, reason = client.closed.result() if client.closed.done() else (1000, "")
-            except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError):
-                code, reason = 1001, ""
-            finally:
-                for task in tasks:
-                    task.cancel()
+                for work in (listen, talk, client.gone):
+                    group.start_soon(until_done, work)
 
-                await asyncio.gather(*tasks, return_exceptions=True)
+            code, reason = client.verdict or (1000, "")
 
             if websocket.application_state == WebSocketState.CONNECTED and websocket.client_state == WebSocketState.CONNECTED:
                 try:
