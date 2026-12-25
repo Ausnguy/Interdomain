@@ -220,3 +220,14 @@ def test_garbage_does_not_raise(detector):
 
 def test_collapse():
     assert collapse([1, 2, 2, 2, 3, 2]) == [1, 2, 3, 2]
+
+
+def test_spread_is_the_real_order(detector):
+    for peer in range(80):
+        detector.process(update(peer, T0 + 1 + peer / 10, withdraw=OWNED[:1]))
+    event, _ = only(quiet(detector, 10, 140))
+    spread = event.spread
+    times = sorted(t for found in spread["collectors"].values() for t in found)
+    assert spread["prefix"] == OWNED[0] and len(times) == 80
+    assert times[0] == 0 and times[-1] == pytest.approx(7.9)
+    assert set(spread["collectors"]) == {f"rrc{n:02d}" for n in range(5)}

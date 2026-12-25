@@ -105,6 +105,7 @@ class Event:
 
     timeline: list[dict] = field(default_factory=list)
     last_change: float = 0.0
+    spread: dict | None = None
 
 
 def _iso(value: float | None) -> str | None:
@@ -122,10 +123,27 @@ def new_event_id() -> str:
 class _Candidate:
     first: float
     last: float
-    peers: set[str]
+    # vantage point -> when it first announced this origin
+    peers: dict[str, float]
     collectors: set[str]
     path: list[int]
     peer_asns: set[str]
+
+
+def spread_of(prefix: str, seen: dict[str, float]) -> dict:
+    """The order in which vantage points saw it: seconds after the first one,
+    grouped by collector."""
+    first = min(seen.values())
+    collectors: dict[str, list[float]] = defaultdict(list)
+
+    for peer, at in seen.items():
+        collectors[peer.partition(".")[0].partition(" ")[0]].append(round(at - first, 1))
+
+    return {
+        "prefix": prefix,
+        "started_at": _iso(first),
+        "collectors": {name: sorted(times) for name, times in sorted(collectors.items())},
+    }
 
 
 class Detector:
@@ -265,13 +283,13 @@ class Detector:
 
         if candidate is None:
             self.candidates[(prefix, origin)] = _Candidate(
-                now, now, {peer}, {message.get("host") or ""}, flatten_path(message.get("path")) or [],
+                now, now, {peer: now}, {message.get("host") or ""}, flatten_path(message.get("path")) or [],
                 {message.get("peer_asn") or ""},
             )
             return
 
         candidate.last = now
-        candidate.peers.add(peer)
+        candidate.peers.setdefault(peer, now)
         candidate.collectors.add(message.get("host") or "")
         candidate.peer_asns.add(message.get("peer_asn") or "")
 
@@ -403,6 +421,8 @@ class Detector:
                 prefixes_usual=max(self.usual_count.get(asn, 0), len(lost)),
             )
             event.timeline.append({"at": _iso(event.started), "text": "First withdrawals."})
+            widest = max(lost, key=lambda c: c[2])[0]
+            event.spread = spread_of(widest, self.withdrawn[widest])
             self.open[key] = event
             change = "opened"
         else:
@@ -487,6 +507,9 @@ class Detector:
         state, authorised = self.reference.rpki.validate(prefix, origin)
 
         if usual is not None:
+            if usual[1] < self.settings.min_usual_peers:
+                return  # hardly anyone carried it before, so nothing was normal
+
             expected = usual[0]
         elif state == "invalid_origin" and authorised:
             # Not a prefix anyone normally announces, but the address space
@@ -515,6 +538,7 @@ class Detector:
                 prefixes_usual=self.usual_count.get(expected, 0),
             )
             event.timeline.append({"at": _iso(candidate.first), "text": "First announcement."})
+            event.spread = spread_of(prefix, candidate.peers)
             self.open[key] = event
             change = "opened"
 
@@ -681,6 +705,12 @@ def _count(number: int, noun: str) -> str:
 def summarise(event: dict) -> str:
     """One plain sentence. Says what was seen, never why."""
     name = event["network"]["name"]
+    other = (event.get("new_origin") or {}).get("name")
+
+    if name == other:
+        # One company, two AS numbers. Without them this reads as nonsense.
+        name = f"{name} (AS{event['network']['asn']})"
+        other = f"{other} (AS{event['new_origin']['asn']})"
 
     if event["kind"] == "visibility_loss":
         peak, usual = event["prefixes_gone_peak"], event["prefixes_usual"]
@@ -694,14 +724,13 @@ def summarise(event: dict) -> str:
         return f"{name} lost {what}."
 
     if event["kind"] == "origin_change":
-        other = event["new_origin"]["name"]
         verdict = {
             "invalid_origin": "RPKI says it shouldn't.",
             "invalid_length": "RPKI says the prefix is too specific.",
             "valid": "RPKI says that's fine.",
             "not_found": "RPKI has no opinion.",
         }[event["rpki"]]
-        return f"{other} is announcing {_count(event['prefix_count'], 'prefix')} that normally belong{'s' * (event['prefix_count'] == 1)} to {name}. {verdict}"
+        return f"{other} is announcing {_count(event['prefix_count'], 'prefix')} that normally belong{'s' * (event['prefix_count'] == 1)} to {name.rstrip('.')}. {verdict}"
 
     return f"{name} has {_count(event['prefix_count'], 'prefix')} that won't sit still."
 

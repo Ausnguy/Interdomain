@@ -200,6 +200,21 @@ summary { cursor: pointer; }
 .card > summary { font-weight: 600; }
 details pre { max-height: 340px; margin: 0.7rem 0; }
 
+.spread { margin-top: 2rem; }
+.spread svg { display: block; width: 100%; height: auto; overflow: visible; }
+.land { fill: var(--line); opacity: 0.42; }
+.spread line { stroke: var(--muted); stroke-width: 0.8; opacity: 0.6; }
+.spread circle { fill: var(--sand); stroke: var(--sand); stroke-width: 1.6; }
+.spread[data-kind='visibility_loss'] circle[data-done] { fill: var(--ground); stroke: var(--loss); }
+.spread[data-kind='origin_change'] circle { fill: var(--ground); stroke: var(--muted); }
+.spread[data-kind='origin_change'] circle[data-done] { fill: var(--origin); stroke: var(--origin); }
+.spread text { fill: var(--ink); font-size: 10.5px; text-anchor: middle; paint-order: stroke; stroke: var(--ground); stroke-width: 3px; stroke-linejoin: round; }
+.spread-bar { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr) 13.5rem; align-items: center; gap: 1.2rem; margin-top: 0.8rem; }
+.spread-bar p { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.spread-bar p span { color: var(--muted); }
+input[type='range'] { width: 100%; min-height: 24px; accent-color: var(--link); cursor: pointer; }
+.spread figcaption { max-width: 75ch; margin-top: 0.7rem; color: var(--muted); }
+
 /* Network */
 .month { margin-top: 2rem; }
 .month > div { display: grid; grid-template-columns: repeat(30, 1fr); gap: 4px; height: 34px; }
@@ -266,6 +281,12 @@ thead th { font-weight: 600; }
 @media (max-width: 640px) {
   .top { grid-template-columns: 1fr auto; padding: 0.7rem 1.1rem; gap: 0.5rem 1rem; }
   .carried { columns: 1; }
+  .spread { margin-inline: -0.6rem; }
+  .spread text { font-size: 21px; stroke-width: 5px; }
+  .spread text[data-small] { display: none; }
+  .spread-bar { grid-template-columns: 1fr auto; padding-inline: 0.6rem; }
+  .spread-bar input { grid-column: 1 / -1; grid-row: 2; }
+  .spread figcaption { padding-inline: 0.6rem; }
   .facts { grid-template-columns: 1fr 1fr; gap: 1rem; }
   .facts > :first-child, .facts > :last-child { grid-column: 1 / -1; }
   .top .theme { grid-area: 1 / 2; }

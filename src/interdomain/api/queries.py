@@ -145,8 +145,8 @@ def events(
 
 
 def event(conn, event_id: str) -> dict | None:
-    row = conn.execute("SELECT body FROM events WHERE id = %s", (event_id,)).fetchone()
-    return row[0] if row else None
+    row = conn.execute("SELECT body, spread FROM events WHERE id = %s", (event_id,)).fetchone()
+    return {**row[0], "spread": row[1]} if row else None
 
 
 def network(conn, asn: int) -> dict | None:

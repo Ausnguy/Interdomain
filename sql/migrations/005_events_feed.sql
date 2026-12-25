@@ -17,7 +17,10 @@ CREATE TABLE events (
     ended_at TIMESTAMPTZ,
     -- Every prefix touched. The body lists only the first 50.
     prefixes CIDR[] NOT NULL,
-    body JSONB NOT NULL
+    body JSONB NOT NULL,
+    -- When each vantage point saw it, by collector. Only served one event at
+    -- a time, because it is larger than everything else together.
+    spread JSONB
 );
 
 CREATE INDEX idx_events_started ON events (started_at DESC, id DESC);

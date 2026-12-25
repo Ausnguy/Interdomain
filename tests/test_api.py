@@ -109,7 +109,7 @@ def body(**changes):
 
 
 def store(owner, *events, change="opened"):
-    return store_changes(owner, [(event, event["prefixes"], change) for event in events])
+    return store_changes(owner, [(event, event["prefixes"], change, None) for event in events])
 
 
 # -- reading ---------------------------------------------------------------
@@ -141,7 +141,7 @@ def test_events_filter_and_paginate(client, owner):
 def test_one_event(client, owner):
     event = body()
     store(owner, event)
-    assert client.get(f"/v1/events/{event['id']}").json() == event
+    assert client.get(f"/v1/events/{event['id']}").json() == {**event, "spread": None}
     assert client.get("/v1/events/ev_000000000000").status_code == 404
     assert client.get("/v1/events/nonsense").status_code == 404
 
@@ -384,5 +384,5 @@ def test_what_the_detector_says_is_what_the_api_serves(client, owner):
         changes = detector.tick()
     (event, change), = changes
     described = detector.describe(event)
-    store_changes(owner, [(described, sorted(event.prefixes), change)])
-    assert client.get(f"/v1/events/{event.id}").json() == json.loads(json.dumps(described))
+    store_changes(owner, [(described, sorted(event.prefixes), change, event.spread)])
+    assert client.get(f"/v1/events/{event.id}").json() == json.loads(json.dumps({**described, "spread": event.spread}))

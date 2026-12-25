@@ -1,8 +1,9 @@
-import { Fragment } from 'react'
+import { Fragment, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useApi } from '../api.js'
 import { Copy, Loading, NetworkLink, Problem } from '../components/Bits.jsx'
 import { Mark } from '../components/Mark.jsx'
+import { Spread } from '../components/Spread.jsx'
 import { count, duration, KINDS, localTime, outcome, plural, RPKI, utcDay, utcTime } from '../format.js'
 import { useNow } from '../useNow.js'
 import { useTitle } from '../useTitle.js'
@@ -60,10 +61,14 @@ const UNKNOWN = {
 export function EventPage() {
   const { id } = useParams()
   const now = useNow()
-  const { data: event, error, reload } = useApi(`/v1/events/${id}`, 15_000)
-  useTitle(event?.summary ?? 'Event')
-  if (error && !event) return <div className="page"><Problem error={error} retry={reload} /></div>
-  if (!event) return <div className="page"><Loading what="Fetching the event" /></div>
+  const { data, error, reload } = useApi(`/v1/events/${id}`, 15_000)
+  const { spread, ...event } = data ?? {}
+  // How it began never changes, so a refresh must not restart the replay.
+  const [began, setBegan] = useState(null)
+  if (spread && (began?.prefix !== spread.prefix || began?.started_at !== spread.started_at)) setBegan(spread)
+  useTitle(event.summary ?? 'Event')
+  if (error && !data) return <div className="page"><Problem error={error} retry={reload} /></div>
+  if (!data) return <div className="page"><Loading what="Fetching the event" /></div>
   const json = JSON.stringify(event, null, 2)
   const first = event.prefixes[0]
 
@@ -79,9 +84,10 @@ export function EventPage() {
         <div><dt>{event.ended_at ? 'Lasted' : 'So far'}</dt><dd>{duration(event.ended_at ? event.duration_seconds : (now - Date.parse(event.started_at)) / 1000)}</dd></div>
         <div><dt>Prefixes</dt><dd>{count(event.prefix_count)}{event.prefixes_usual ? ` of the ${count(event.prefixes_usual)} it normally announces` : ''}</dd></div>
       </dl>
+      {began && <Spread kind={event.kind} spread={began} usual={event.peers_usual} />}
       <div className="split">
         <div>
-          {event.kind === 'visibility_loss' && <section><h2>Who noticed</h2><VantagePoints gone={event.peers} usual={event.peers_usual} /></section>}
+          {event.kind === 'visibility_loss' && !began && <section><h2>Who noticed</h2><VantagePoints gone={event.peers} usual={event.peers_usual} /></section>}
           {event.kind === 'origin_change' && <Path event={event} />}
           <section>
             <h2>How it went</h2>

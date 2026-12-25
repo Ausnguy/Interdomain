@@ -17,23 +17,24 @@ LOG_RETENTION_DAYS = 7
 UPSERT_EVENT = """
     INSERT INTO events (
         id, kind, severity, is_open, asn, other_asn, country,
-        started_at, updated_at, ended_at, prefixes, body
-    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::cidr[], %s)
+        started_at, updated_at, ended_at, prefixes, body, spread
+    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::cidr[], %s, %s)
     ON CONFLICT (id) DO UPDATE SET
         severity = EXCLUDED.severity,
         is_open = EXCLUDED.is_open,
         updated_at = EXCLUDED.updated_at,
         ended_at = EXCLUDED.ended_at,
         prefixes = EXCLUDED.prefixes,
-        body = EXCLUDED.body
+        body = EXCLUDED.body,
+        spread = COALESCE(EXCLUDED.spread, events.spread)
 """
 
 
 def store_changes(
     conn: psycopg.Connection,
-    changes: Iterable[tuple[dict, list[str], str]],
+    changes: Iterable[tuple[dict, list[str], str, dict | None]],
 ) -> int:
-    """Store (body, every prefix, change) rows and wake the API, atomically.
+    """Store (body, every prefix, change, spread) rows and wake the API, atomically.
 
     The notification carries only the log position. Payloads are capped at
     8000 bytes by Postgres, and a listener that was away can catch up from the
@@ -42,7 +43,7 @@ def store_changes(
     last = 0
 
     with conn.transaction(), conn.cursor() as cur:
-        for body, prefixes, change in changes:
+        for body, prefixes, change, spread in changes:
             encoded = json.dumps(body)
             cur.execute(
                 UPSERT_EVENT,
@@ -59,6 +60,7 @@ def store_changes(
                     body["ended_at"],
                     prefixes,
                     encoded,
+                    json.dumps(spread) if spread else None,
                 ),
             )
             cur.execute(
@@ -87,7 +89,7 @@ def interrupt_open_events(conn: psycopg.Connection) -> int:
     for body, prefixes in rows:
         body.update(status="closed", outcome="interrupted", ended_at=now, updated_at=now)
         body["timeline"].append({"at": now, "text": "Our detector restarted and lost track of this one."})
-        changes.append((body, prefixes, "closed"))
+        changes.append((body, prefixes, "closed", None))
 
     if changes:
         store_changes(conn, changes)

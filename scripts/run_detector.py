@@ -40,7 +40,7 @@ class Publisher:
 
     def __init__(self):
         self.conn = None
-        self.unsent: list[tuple[dict, list[str], str]] = []
+        self.unsent: list[tuple[dict, list[str], str, dict | None]] = []
 
     def run(self, action) -> bool:
         try:
@@ -132,11 +132,11 @@ def main():
             if now - last_tick >= TICK_SECONDS:
                 last_tick = now
                 changes = [
-                    (detector.describe(event), sorted(event.prefixes), change)
+                    (detector.describe(event), sorted(event.prefixes), change, event.spread)
                     for event, change in detector.tick()
                 ]
 
-                for body, _, change in changes:
+                for body, _, change, _ in changes:
                     print(f"{change} {body['severity']} {body['id']}: {body['summary']}")
 
                 publisher.add(changes)
