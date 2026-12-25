@@ -150,11 +150,12 @@ const FIELDS = [
   ['id', 'Stays the same for the life of the event.'],
   ['kind', 'visibility_loss, origin_change or flapping.'],
   ['severity', 'low, medium or high. How much of the network is affected, or how wrong the origin looks.'],
-  ['status', 'open or closed. When closed, outcome says how: restored, not_restored, settled or interrupted.'],
+  ['status', 'open or closed. When closed, outcome says how: restored, reverted, not_restored, settled or interrupted.'],
   ['network', 'asn, name and country of whoever normally owns the route.'],
   ['new_origin', 'Origin changes only: who announces it now. rpki says whether they may.'],
   ['prefixes', 'Up to 50 of them. prefix_count is the real number.'],
-  ['peers', 'How many vantage points saw it. For a loss, peers_usual is how many normally carry the route.'],
+  ['now', 'Where each listed prefix stands this minute, and the broader route that still covers it, if there is one.'],
+  ['peers', 'The most vantage points that agreed. peers_usual is how many normally carry the route.'],
   ['summary', 'One plain sentence. Safe to paste into a chat.'],
 ]
 

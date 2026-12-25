@@ -74,7 +74,7 @@ class Publisher:
 def main():
     print("Loading reference data (RIPE routes, AS names, RPKI)...")
     reference = fetch_reference(REFERENCE_DIR)
-    detector = Detector(reference, Settings(warmup=DETECTOR_WARMUP_SECONDS))
+    detector = Detector(reference, Settings(warmup=DETECTOR_WARMUP_SECONDS), wall_clock=time.time)
     print(
         f"{len(reference.routes):,} prefixes, {len(reference.networks):,} networks, "
         f"{len(reference.rpki.roas):,} ROA prefixes. "

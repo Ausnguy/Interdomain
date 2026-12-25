@@ -8,18 +8,27 @@ import { count, duration, KINDS, localTime, outcome, plural, RPKI, utcDay, utcTi
 import { useNow } from '../useNow.js'
 import { useTitle } from '../useTitle.js'
 
-/** One dot per vantage point. The hollow ones no longer have a route. */
-function VantagePoints({ gone, usual }) {
+/** Every listed prefix, as it stands now. */
+function Standing({ event }) {
+  const loss = event.kind === 'visibility_loss'
+  const heading = { visibility_loss: 'Withdrew it', origin_change: 'See the new origin', flapping: 'Saw it flap' }[event.kind]
+  const covered = event.now.some((row) => row.covered_by)
   return (
-    <figure className="points">
-      <div aria-hidden="true">
-        {Array.from({ length: usual }, (_, index) => <i key={index} data-gone={index < gone || undefined} />)}
-      </div>
-      <figcaption>
-        {count(gone)} of the {plural(usual, 'vantage point')} that normally carry this route withdrew it.
-        {usual - gone > 0 ? ` ${count(usual - gone)} said nothing, which can mean they still have it.` : ' That is all of them.'}
-      </figcaption>
-    </figure>
+    <div className="table">
+      <table>
+        <thead><tr><th scope="col">Prefix</th><th scope="col">{heading}</th>{covered && <th scope="col">Still covered by</th>}</tr></thead>
+        <tbody>
+          {event.now.map((row) => (
+            <tr key={row.prefix}>
+              <th scope="row"><Link className="code" to={`/prefix/${row.prefix}`}>{row.prefix}</Link></th>
+              <td>{loss && row.peers === 0 ? 'back' : <>{count(row.peers)}{row.peers_usual > 0 && ` of ${count(Math.max(row.peers, row.peers_usual))}`}</>}</td>
+              {covered && <td>{row.covered_by ? <Link className="code" to={`/prefix/${row.covered_by}`}>{row.covered_by}</Link> : 'nothing'}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {event.now.length < event.prefix_count && <p>{count(event.now.length)} of {count(event.prefix_count)}, those still affected first.</p>}
+    </div>
   )
 }
 
@@ -28,10 +37,10 @@ function Path({ event }) {
     <section>
       <h2>Who says it's theirs</h2>
       <div className="claim">
-        <div><span>Normally</span><NetworkLink network={event.network} withCountry /></div>
-        <div className="now"><span>Now also</span><NetworkLink network={event.new_origin} withCountry /></div>
+        <div><span>Normally announces it</span><NetworkLink network={event.network} withCountry /></div>
+        <div className="now"><span>{event.status === 'open' ? 'Announces it now' : 'Announced it'}</span><NetworkLink network={event.new_origin} withCountry /></div>
       </div>
-      <p>RPKI: <strong>{RPKI[event.rpki]}</strong>. {{
+      <p>RPKI: <strong>{RPKI[event.rpki]}</strong>{Object.keys(event.rpki_counts).length > 1 && ` for ${count(event.rpki_counts[event.rpki])} of ${count(event.prefix_count)}`}. {{
         valid: 'The owner has signed a statement that allows this. Most likely a planned move.',
         not_found: 'The owner has not published who may announce this space, so there is nothing to check against.',
         invalid_origin: 'The owner has published who may announce this space, and this network is not on the list.',
@@ -83,13 +92,16 @@ export function EventPage() {
         <div><dt>Network</dt><dd><NetworkLink network={event.network} withCountry /></dd></div>
         <div><dt>Started</dt><dd><time dateTime={event.started_at} title={localTime(event.started_at)}>{utcTime(event.started_at)} UTC, {utcDay(event.started_at)}</time></dd></div>
         <div><dt>{event.ended_at ? 'Lasted' : 'So far'}</dt><dd>{duration(event.ended_at ? event.duration_seconds : (now - Date.parse(event.started_at)) / 1000)}</dd></div>
-        <div><dt>Prefixes</dt><dd>{count(event.prefix_count)}{event.prefixes_usual ? ` of the ${count(event.prefixes_usual)} it normally announces` : ''}</dd></div>
+        <div><dt>{event.addresses_dark ? 'Addresses with no route left' : 'Prefixes'}</dt><dd>{event.addresses_dark ? count(event.addresses_dark) : `${count(event.prefix_count)}${event.prefixes_usual ? `, of ${count(event.prefixes_usual)} it normally announces` : ''}`}</dd></div>
       </dl>
       {began && <Spread kind={event.kind} spread={began} usual={event.peers_usual} />}
       <div className="split">
         <div>
-          {event.kind === 'visibility_loss' && !began && <section><h2>Who noticed</h2><VantagePoints gone={event.peers} usual={event.peers_usual} /></section>}
           {event.kind === 'origin_change' && <Path event={event} />}
+          <section>
+            <h2>{event.status === 'open' ? 'Where it stands' : 'How it ended'}</h2>
+            <Standing event={event} />
+          </section>
           <section>
             <h2>How it went</h2>
             <ol className="timeline">
@@ -104,13 +116,6 @@ export function EventPage() {
           </section>
         </div>
         <aside>
-          <section className="card">
-            <h2>{event.status === 'open' && event.kind === 'visibility_loss' ? 'Still gone' : 'Prefixes'}</h2>
-            <ul className="prefixes">
-              {event.prefixes.map((prefix) => <li key={prefix}><Link className="code" to={`/prefix/${prefix}`}>{prefix}</Link></li>)}
-            </ul>
-            {event.prefixes.length === 50 && <p>The first 50.</p>}
-          </section>
           <section className="card">
             <h2>Second opinions</h2>
             <ul className="plain">

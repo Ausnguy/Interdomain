@@ -194,10 +194,6 @@ aside > section { margin-top: 0 !important; min-width: 0; }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem 2rem; margin-top: 2rem; padding: 1.1rem 0; border-block: 1px solid var(--line); }
 .facts dt { color: var(--muted); font-size: 0.92rem; }
 .facts dd { font-weight: 520; }
-.points > div { display: flex; flex-wrap: wrap; gap: 5px; }
-.points i { width: 12px; height: 12px; border-radius: 50%; background: var(--sand); }
-.points i[data-gone] { background: none; border: 2.5px solid var(--loss); }
-.points figcaption { max-width: 65ch; margin-top: 0.9rem; }
 .claim { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1.1rem; }
 .claim > div { padding: 0.9rem 1rem; background: var(--raised); border-radius: 6px; font-size: 1.08rem; }
 .claim > div > span:first-child { display: block; color: var(--muted); font-size: 0.92rem; }
@@ -230,6 +226,10 @@ details pre { max-height: 340px; margin: 0.7rem 0; }
 .spread-bar p span { color: var(--muted); }
 input[type='range'] { width: 100%; min-height: 24px; accent-color: var(--link); cursor: pointer; }
 .spread figcaption { max-width: 75ch; margin-top: 0.7rem; color: var(--muted); }
+
+.table { overflow-x: auto; }
+.table table { margin-bottom: 0.5rem; }
+.table th, .table td { padding-right: 1.2rem; }
 
 /* Network */
 .month { margin-top: 2rem; }
@@ -333,7 +333,5 @@ thead th { font-weight: 600; }
   *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 @media (forced-colors: active) {
-  .points i { border: 2px solid CanvasText; }
-  .points i:not([data-gone]) { background: CanvasText; }
-  .switch label:has(:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
+      .switch label:has(:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
 }

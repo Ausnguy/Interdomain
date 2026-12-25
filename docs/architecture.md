@@ -26,6 +26,13 @@ State is kept per *vantage point*, one router feeding one collector.
   about any prefix.
 - **A hole in our own feed** of 20 seconds or more clears everything: routes may
   have come back unseen, and a ghost outage is worse than a missed one.
+- **An unusual origin** counts only while vantage points say it, so an origin
+  change ends when the route does. One that lasts six hours is taken as the new
+  normal until the next baseline.
+- **Coverage** is checked for every lost prefix: a broader route that is still up
+  makes it a low-severity event, whatever its size.
+- **What starts during the first 15 minutes** isn't dropped. If it is still going
+  on when the detector starts talking, it is reported with its real start.
 - **RIPE's own beacons**, which announce and withdraw on schedule, are ignored.
 
 ## The feed

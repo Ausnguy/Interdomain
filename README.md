@@ -5,7 +5,7 @@ The internet's routing, minus the noise.
 Networks tell each other which addresses they can reach over BGP. The RIPE NCC
 listens in around the world and publishes everything it hears: about 4,500
 messages, or 10,000 route changes, every second. Interdomain reads all of it
-and keeps the few things a minute that mean something: a network that dropped
+and keeps the few things that mean something: a network that dropped
 off, a prefix announced by the wrong network, a route that won't sit still.
 
 You can look at them on a page, or have them pushed to you:
@@ -19,8 +19,8 @@ curl -N "http://127.0.0.1:8080/v1/sse?last=5"
 | Kind | When | Checked against |
 |---|---|---|
 | `visibility_loss` | At least 60% of the vantage points that normally carry a prefix withdraw it, and it stays that way for two minutes | [RIS whois dump](https://www.ris.ripe.net/dumps/): who normally announces each prefix, and how many peers normally see it |
-| `origin_change` | A prefix is announced by a network that doesn't normally announce it, seen by 10 peers on 3 collectors | The same baseline, and RPKI |
-| `flapping` | 20 peers each see a prefix withdrawn 4 times in ten minutes | |
+| `origin_change` | A prefix, or a piece of one, is announced by a network that doesn't normally announce it, seen by 10 peers in 5 networks on 3 collectors | The same baseline, and RPKI |
+| `flapping` | A quarter of its peers each see a prefix withdrawn 4 times in ten minutes | |
 
 Every event says how many vantage points agree. None of them says "hijack" or
 "outage": a route can't tell you that. The site's "How it works" page lists what

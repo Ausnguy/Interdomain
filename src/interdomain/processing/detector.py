@@ -3,11 +3,11 @@
 Three kinds of event, all of which need several independent observers to
 agree before anything is published:
 
-- visibility_loss: prefixes of one network withdrawn by most of the RIS peers
-  that normally carry them.
+- visibility_loss: prefixes of one network withdrawn by most of the vantage
+  points that normally carry them.
 - origin_change: a prefix announced by an AS that does not normally originate
-  it, checked against RPKI.
-- flapping: prefixes repeatedly withdrawn and re-announced.
+  it, or a piece of somebody else's prefix, checked against RPKI.
+- flapping: prefixes repeatedly withdrawn and announced again.
 
 Pure and in-memory: time comes from the messages, storage happens elsewhere.
 process() is the hot path and only updates counters; tick() does the judging.
@@ -16,9 +16,10 @@ process() is the hot path and only updates counters; tick() does the judging.
 import ipaddress
 import secrets
 from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any
 
 from interdomain.processing.origins import flatten_path, origin_asn
 from interdomain.processing.reference import Reference
@@ -26,34 +27,45 @@ from interdomain.processing.reference import Reference
 
 @dataclass(frozen=True)
 class Settings:
-    # A freshly started detector only learns for this long: RIPE's baseline is
-    # up to eight hours old, so everything that moved since looks new at first.
+    # A freshly started detector only listens for this long. What is still
+    # broken when it ends is reported then.
     warmup: float = 900
     # The feed never pauses this long by itself; if it does, we were cut off.
     feed_gap: float = 20
+    # A message from further ahead than this has a broken clock.
+    max_future: float = 120
 
     # visibility_loss. A prefix counts as gone when this share of its usual
-    # peers has withdrawn it, and stays gone that long (BGP path hunting makes
-    # many short-lived withdrawals).
+    # vantage points has withdrawn it, and stays gone that long (path hunting
+    # makes many short-lived withdrawals).
     loss_share: float = 0.6
     loss_hold: float = 120
     restored_share: float = 0.3
     min_usual_peers: int = 50
-    # Nothing changed for this long: stop calling it ongoing.
-    loss_give_up: float = 6 * 3600
+    # Prefixes a network loses within this long of each other are one event.
+    loss_together: float = 300
 
-    # origin_change.
+    # origin_change, counted over vantage points that say so right now.
     origin_min_peers: int = 10
     origin_min_peer_asns: int = 5
     origin_min_collectors: int = 3
-    origin_window: float = 900
-    origin_quiet: float = 1800
+    origin_gone_peers: int = 3
+    # An origin this few vantage points normally see is not "usual".
+    usual_origin_peers: int = 10
+    usual_origin_share: float = 0.05
 
     # flapping, per bucket.
     flap_bucket: float = 600
     flap_min_peers: int = 20
+    flap_min_share: float = 0.25
+    flap_min_peer_asns: int = 10
     flap_min_withdrawals: int = 4
     flap_quiet: float = 1200
+
+    # The same thing happening again within this long continues its event.
+    reopen_within: float = 900
+    # Nothing changed for this long: stop calling it ongoing.
+    give_up: float = 6 * 3600
 
     max_prefixes_listed: int = 50
     max_timeline: int = 40
@@ -64,6 +76,13 @@ class Settings:
 BEACON_ORIGINS = frozenset({12654})
 BEACON_SPACE = tuple(
     ipaddress.ip_network(p) for p in ("84.205.64.0/19", "93.175.144.0/20", "2001:7fb::/32")
+)
+
+# Words that say nothing about who a company is.
+GENERIC_WORDS = frozenset(
+    "inc incorporated llc llp ltd limited co company corp corporation gmbh ag sa sas sarl srl spa bv nv ab as oy "
+    "plc pte pty pvt private jsc pjsc ojsc ooo zao the of and de la group holding holdings network networks "
+    "telecom telecommunications communications internet services service".split()
 )
 
 
@@ -91,20 +110,24 @@ class Event:
     severity: str = "low"
     ended: float | None = None
     outcome: str | None = None
+    # The most vantage points that agreed, and how many normally carry it.
     peers: int = 0
     peers_usual: int = 0
-    collectors: set[str] = field(default_factory=set)
-    # Every prefix touched, and for losses the ones still gone.
-    prefixes: dict[str, float] = field(default_factory=dict)
+    # Every prefix touched -> (vantage points now, usual, covering prefix).
+    prefixes: dict[str, tuple[int, int, str | None]] = field(default_factory=dict)
     open_prefixes: set[str] = field(default_factory=set)
+    # How many the network normally announces.
     prefixes_usual: int = 0
     peak: int = 0
+    # Losses only: gone with no broader route left, and how much space that is.
+    dark_peak: int = 0
+    dark_addresses: int = 0
     other_asn: int | None = None
-    rpki: str | None = None
+    rpki: dict[str, str] = field(default_factory=dict)
     path: list[int] = field(default_factory=list)
-
     timeline: list[dict] = field(default_factory=list)
     last_change: float = 0.0
+    last_loss: float = 0.0
     spread: dict | None = None
 
 
@@ -119,15 +142,18 @@ def new_event_id() -> str:
     return "ev_" + secrets.token_hex(6)
 
 
-@dataclass
-class _Candidate:
-    first: float
-    last: float
-    # vantage point -> when it first announced this origin
-    peers: dict[str, float]
-    collectors: set[str]
-    path: list[int]
-    peer_asns: set[str]
+@dataclass(slots=True)
+class _Loss:
+    """A prefix past the threshold. Remembers what was normal when it went,
+    because a fresh baseline would no longer know."""
+
+    since: float
+    asn: int
+    usual: int
+    # Vantage points whose own session died since. They can't vote either way.
+    absent: set[str] = field(default_factory=set)
+    # Its event ended without it coming back. The absence isn't news again.
+    told: bool = False
 
 
 def spread_of(prefix: str, seen: dict[str, float]) -> dict:
@@ -147,42 +173,52 @@ def spread_of(prefix: str, seen: dict[str, float]) -> dict:
 
 
 class Detector:
-    def __init__(self, reference: Reference, settings: Settings = Settings()):
+    def __init__(
+        self,
+        reference: Reference,
+        settings: Settings = Settings(),
+        wall_clock: Callable[[], float] | None = None,
+    ):
         self.settings = settings
+        self.wall_clock = wall_clock
         self.started: float | None = None
         self.now = 0.0
+        self.peer_asn: dict[str, str] = {}
+        self.tick_peers: set[str] = set()
 
-        # prefix -> {peer address: time it withdrew}. Only withdrawn state is
+        # prefix -> {vantage point: when it withdrew}. Only withdrawn state is
         # kept, so memory follows what is broken, not the whole table.
         self.withdrawn: dict[str, dict[str, float]] = {}
-        self.lost_since: dict[str, float] = {}
         self.dirty: set[str] = set()
+        self.losses: dict[str, _Loss] = {}
+        self.loss_event: dict[str, Event] = {}
 
-        self.candidates: dict[tuple[str, int], _Candidate] = {}
-        self.accepted: dict[str, set[int]] = defaultdict(set)
+        # prefix -> {vantage point: (unusual origin it says, since when)}.
+        self.foreign: dict[str, dict[str, tuple[int, float]]] = {}
+        self.foreign_dirty: set[str] = set()
+        self.sample_path: dict[tuple[str, int], list[int]] = {}
+        # Who a prefix outside the baseline belongs to, worked out once.
+        self.owner_cache: dict[str, int | None] = {}
+        # Changes that lasted long enough to be the new normal.
+        self.adopted: set[tuple[str, int]] = set()
 
         self.flaps: dict[str, dict[str, int]] = {}
         self.flap_started = 0.0
 
-        self.open: dict[tuple, Event] = {}
+        self.open: dict[str, Event] = {}
+        self.by_key: dict[tuple, Event] = {}
+        self.closed_recently: dict[tuple, Event] = {}
         self.changed: dict[str, tuple[Event, str]] = {}
-        self.pending: list[tuple[tuple, Event, str]] = []
-        self.tick_peers: set[str] = set()
+        self.pending: list[tuple[Event, str]] = []
         self.set_reference(reference)
 
     # -- reference ---------------------------------------------------------
 
     def set_reference(self, reference: Reference) -> None:
-        # A prefix that is gone right now is missing from a fresh dump. Keep
-        # what we knew, or its event could never be resolved.
-        previous = getattr(self, "routes", {})
-
-        for prefix in self.lost_since:
-            if prefix in previous:
-                reference.routes.setdefault(prefix, previous[prefix])
-
         self.reference = reference
         self.routes = reference.routes
+        self.owner_cache.clear()
+        self.adopted.clear()
         self.usual_count: Counter[int] = Counter()
 
         for origins in reference.routes.values():
@@ -191,7 +227,7 @@ class Detector:
                     self.usual_count[asn] += 1
 
     def _usual(self, prefix: str) -> tuple[int, int] | None:
-        """(main origin, number of peers that normally carry the prefix)."""
+        """(main origin, number of vantage points that normally carry it)."""
         origins = self.routes.get(prefix)
 
         if not origins:
@@ -199,10 +235,51 @@ class Detector:
 
         return max(origins, key=origins.__getitem__), sum(origins.values())
 
+    def _is_usual_origin(self, origins: dict[int, int], origin: int) -> bool:
+        seen = origins.get(origin)
+
+        if not seen:
+            return False
+
+        # A handful of stray peers must not make an origin look established.
+        return seen >= self.settings.usual_origin_peers or seen >= self.settings.usual_origin_share * sum(origins.values())
+
+    def covering(self, prefix: str) -> tuple[str, int] | None:
+        """The closest broader route that is normally well carried and isn't
+        gone itself, with its origin. Default routes don't count."""
+        network = ipaddress.ip_network(prefix)
+
+        for length in range(network.prefixlen - 1, 7 if network.version == 4 else 15, -1):
+            wider = str(network.supernet(new_prefix=length))
+            usual = self._usual(wider)
+
+            if usual and usual[1] >= self.settings.min_usual_peers and wider not in self.losses:
+                return wider, usual[0]
+
+        return None
+
+    def _owner(self, prefix: str) -> int | None:
+        """Whose address space is this? None when nobody's in particular."""
+        usual = self._usual(prefix)
+
+        if usual is not None and usual[1] >= self.settings.min_usual_peers:
+            return usual[0]
+
+        if prefix not in self.owner_cache:
+            covering = self.covering(prefix)
+            # Failing a broader route, ask who RPKI says may use the space.
+            authorised = [asn for asn, _ in self.reference.rpki.covering(prefix) if asn]
+            self.owner_cache[prefix] = covering[1] if covering else authorised[0] if authorised else None
+
+        return self.owner_cache[prefix]
+
     # -- hot path ----------------------------------------------------------
 
     def process(self, message: dict[str, Any]) -> None:
         now = float(message.get("timestamp") or 0)
+
+        if self.wall_clock is not None and now > self.wall_clock() + self.settings.max_future:
+            now = self.now
 
         if now > self.now:
             if self.now and now - self.now > self.settings.feed_gap:
@@ -220,16 +297,23 @@ class Detector:
         if message.get("type") in ("STATE", "RIS_PEER_STATE"):
             # The session itself went away: its silence says nothing about
             # any particular prefix any more.
-            if message.get("state") == "down":
+            if message.get("state") == "down" and self.peer_asn.pop(peer, None) is not None:
                 self._forget_peer(peer)
             return
 
         self.tick_peers.add(peer)
+        self.peer_asn[peer] = message.get("peer_asn") or ""
         withdrawn = self.withdrawn
+        foreign = self.foreign
         routes = self.routes
 
         for prefix in message.get("withdrawals") or ():
-            if prefix not in routes:
+            claims = foreign.get(prefix)
+
+            if claims is not None and claims.pop(peer, None) is not None:
+                self.foreign_dirty.add(prefix)
+
+            if prefix not in routes and prefix not in self.losses:
                 continue
 
             peers = withdrawn.get(prefix)
@@ -263,55 +347,68 @@ class Detector:
                 if peers is not None and peers.pop(peer, None) is not None:
                     self.dirty.add(prefix)
 
-                if origin is None:
+                loss = self.losses.get(prefix)
+
+                if loss is not None and peer in loss.absent:
+                    loss.absent.discard(peer)
+                    self.dirty.add(prefix)
+
+                claims = foreign.get(prefix)
+                origins = routes.get(prefix)
+
+                if origin is None or (origins is not None and self._is_usual_origin(origins, origin)):
+                    if claims is not None and claims.pop(peer, None) is not None:
+                        self.foreign_dirty.add(prefix)
                     continue
 
-                usual = routes.get(prefix)
+                if claims is not None:
+                    said = claims.get(peer)
 
-                if usual is not None and origin in usual:
+                    if said is not None and said[0] == origin:
+                        continue
+
+                if (prefix, origin) in self.adopted or self._owner(prefix) in (None, origin):
+                    if claims is not None and claims.pop(peer, None) is not None:
+                        self.foreign_dirty.add(prefix)
                     continue
 
-                accepted = self.accepted.get(prefix)
+                if claims is None:
+                    claims = foreign[prefix] = {}
 
-                if accepted is not None and origin in accepted:
-                    continue
+                claims[peer] = (origin, now)
+                self.foreign_dirty.add(prefix)
 
-                self._candidate(prefix, origin, peer, message, now)
-
-    def _candidate(self, prefix: str, origin: int, peer: str, message: dict, now: float) -> None:
-        candidate = self.candidates.get((prefix, origin))
-
-        if candidate is None:
-            self.candidates[(prefix, origin)] = _Candidate(
-                now, now, {peer: now}, {message.get("host") or ""}, flatten_path(message.get("path")) or [],
-                {message.get("peer_asn") or ""},
-            )
-            return
-
-        candidate.last = now
-        candidate.peers.setdefault(peer, now)
-        candidate.collectors.add(message.get("host") or "")
-        candidate.peer_asns.add(message.get("peer_asn") or "")
+                if (prefix, origin) not in self.sample_path:
+                    self.sample_path[(prefix, origin)] = flatten_path(message.get("path")) or []
 
     def _feed_gap(self, now: float) -> None:
         """We were blind for a while, so what we think is withdrawn may have
         come back unseen. Start over rather than report ghosts."""
         gap = now - self.now
-        self.withdrawn.clear()
-        self.lost_since.clear()
-        self.dirty.clear()
-        self.candidates.clear()
-        self.flaps.clear()
+
+        for state in (
+            self.withdrawn, self.dirty, self.losses, self.loss_event,
+            self.foreign, self.foreign_dirty, self.sample_path, self.flaps, self.closed_recently,
+        ):
+            state.clear()
+
         self.flap_started = now
 
-        for key, event in list(self.open.items()):
-            if key[0] == "visibility_loss":
-                self.pending.append((key, event, f"Our feed dropped for {gap:.0f}s, so we lost track of this one."))
+        for event in self.open.values():
+            if event.kind != "flapping":
+                self.pending.append((event, f"Our feed dropped for {gap:.0f}s, so we lost track of this one."))
 
     def _forget_peer(self, peer: str) -> None:
         for prefix, peers in self.withdrawn.items():
             if peers.pop(peer, None) is not None:
                 self.dirty.add(prefix)
+
+                if prefix in self.losses:
+                    self.losses[prefix].absent.add(peer)
+
+        for prefix, claims in self.foreign.items():
+            if claims.pop(peer, None) is not None:
+                self.foreign_dirty.add(prefix)
 
     # -- judging -----------------------------------------------------------
 
@@ -324,13 +421,25 @@ class Detector:
         pairs, where change is opened, updated or closed."""
         self.changed = {}
 
-        for key, event, note in self.pending:
-            self._close(key, event, "interrupted", note)
+        for event, note in self.pending:
+            self._close(event, "interrupted", note)
 
         self.pending = []
         self._judge_losses()
-        self._judge_origins()
+
+        if not self.warming_up:
+            self._judge_origins()
+
         self._judge_flaps()
+
+        for event in list(self.open.values()):
+            if event.kind != "flapping" and self.now - event.last_change >= self.settings.give_up:
+                self._give_up(event)
+
+        for key, event in list(self.closed_recently.items()):
+            if self.now - (event.ended or 0) > self.settings.reopen_within:
+                del self.closed_recently[key]
+
         return list(self.changed.values())
 
     def _mark(self, event: Event, change: str, note: str | None = None) -> None:
@@ -341,228 +450,288 @@ class Detector:
             change = "opened"
 
         if note:
-            if len(event.timeline) >= self.settings.max_timeline:
-                # Keep how it started; drop from the middle.
-                del event.timeline[self.settings.max_timeline // 2]
-
-            event.timeline.append({"at": _iso(self.now), "text": note})
+            self._note(event, note)
 
         self.changed[event.id] = (event, change)
+
+    def _note(self, event: Event, text: str, at: float | None = None) -> None:
+        if len(event.timeline) >= self.settings.max_timeline:
+            # Keep how it started; drop from the middle.
+            del event.timeline[self.settings.max_timeline // 2]
+
+        event.timeline.append({"at": _iso(at or self.now), "text": text})
+
+    def _start(self, key: tuple, event: Event) -> tuple[Event, str]:
+        """Open an event, or carry on with the same one if it only just
+        ended."""
+        again = self.closed_recently.pop(key, None)
+
+        if again is not None:
+            again.ended = again.outcome = None
+            self._note(again, "It happened again.")
+            event, change = again, "updated"
+        else:
+            change = "opened"
+
+        self.open[event.id] = event
+        self.by_key[key] = event
+        return event, change
+
+    def _close(self, event: Event, outcome: str, note: str) -> None:
+        event.ended = self.now
+        event.outcome = outcome
+        self.open.pop(event.id, None)
+
+        for key in [k for k, e in self.by_key.items() if e is event]:
+            del self.by_key[key]
+
+            if outcome in ("restored", "reverted"):
+                self.closed_recently[key] = event
+
+        self._mark(event, "closed", note)
+
+    def _give_up(self, event: Event) -> None:
+        if event.kind == "visibility_loss":
+            for prefix in event.open_prefixes:
+                self.loss_event.pop(prefix, None)
+
+                if prefix in self.losses:
+                    self.losses[prefix].told = True
+            return self._close(event, "not_restored", "No change for six hours. This may be deliberate.")
+
+        for prefix in event.open_prefixes:
+            self.adopted.add((prefix, event.other_asn))
+            self.foreign.pop(prefix, None)
+
+        self._close(event, "settled", "Still announced after six hours. It looks like the new normal.")
+
+    # -- losses ------------------------------------------------------------
 
     def _judge_losses(self) -> None:
         settings = self.settings
         now = self.now
-        touched: dict[int, list[tuple[str, bool, int, int]]] = defaultdict(list)
+        lost: dict[int, list[str]] = defaultdict(list)
+        back: dict[str, tuple[Event, list[str]]] = {}
+        shifted: dict[str, Event] = {}
 
         for prefix in list(self.dirty):
             peers = self.withdrawn.get(prefix)
-            usual = self._usual(prefix)
 
             if not peers:
                 self.withdrawn.pop(prefix, None)
 
-            if usual is None or usual[1] < settings.min_usual_peers or usual[0] in BEACON_ORIGINS:
-                self.dirty.discard(prefix)
-                continue
+            loss = self.losses.get(prefix)
 
-            asn, usual_peers = usual
+            if loss is None:
+                usual = self._usual(prefix)
+
+                if usual is None or usual[1] < settings.min_usual_peers or usual[0] in BEACON_ORIGINS:
+                    self.dirty.discard(prefix)
+                    continue
+
+                if len(peers or ()) < settings.loss_share * usual[1]:
+                    self.dirty.discard(prefix)
+                    continue
+
+                loss = self.losses[prefix] = _Loss(now, usual[0], usual[1])
+
             gone = len(peers or ())
-            share = gone / usual_peers
-            event = self.open.get(("visibility_loss", asn))
-            is_open = event is not None and prefix in event.open_prefixes
+            voters = loss.usual - len(loss.absent)
+            event = self.loss_event.get(prefix)
 
-            if share >= settings.loss_share:
-                since = self.lost_since.setdefault(prefix, now)
-
-                if is_open:
-                    self.dirty.discard(prefix)
-                    event.peers = max(event.peers, gone)
-                elif now - since >= settings.loss_hold:
-                    self.dirty.discard(prefix)
-                    touched[asn].append((prefix, True, gone, usual_peers))
-                # Otherwise stay dirty: the hold timer must be checked again.
-            else:
+            if voters < settings.min_usual_peers:
+                self.dirty.discard(prefix)  # too few left to say anything
+            elif gone < settings.restored_share * voters or (event is None and gone < settings.loss_share * voters):
                 self.dirty.discard(prefix)
+                del self.losses[prefix]
 
-                if share <= settings.restored_share:
-                    self.lost_since.pop(prefix, None)
+                if event is not None:
+                    del self.loss_event[prefix]
+                    back.setdefault(event.id, (event, []))[1].append(prefix)
+            elif event is not None:
+                self.dirty.discard(prefix)
+                before = event.prefixes[prefix]
+                event.prefixes[prefix] = (gone, before[1], before[2])
 
-                    if is_open:
-                        touched[asn].append((prefix, False, gone, usual_peers))
-                elif not is_open:
-                    self.lost_since.pop(prefix, None)
+                if gone > event.peers:
+                    event.peers, event.peers_usual = gone, loss.usual
 
-        for asn, changes in touched.items():
-            self._apply_losses(asn, changes)
+                if abs(gone - before[0]) >= 0.1 * loss.usual:
+                    shifted[event.id] = event
+            elif loss.told:
+                self.dirty.discard(prefix)
+            elif now - loss.since >= settings.loss_hold and not self.warming_up:
+                self.dirty.discard(prefix)
+                lost[loss.asn].append(prefix)
+            # Otherwise it stays dirty: the timer has to be looked at again.
 
-        for key, event in list(self.open.items()):
-            if key[0] == "visibility_loss" and now - event.last_change >= settings.loss_give_up:
-                self._close(key, event, "not_restored", "No change for six hours. This may be deliberate.")
+        for event, prefixes in back.values():
+            self._losses_back(event, prefixes)
 
-    def _apply_losses(self, asn: int, changes: list[tuple[str, bool, int, int]]) -> None:
+        for asn, prefixes in lost.items():
+            self._losses_open(asn, prefixes)
+
+        for event in shifted.values():
+            if event.id not in self.changed and event.ended is None:
+                self._mark(event, "updated")
+
+    def _losses_open(self, asn: int, prefixes: list[str]) -> None:
         key = ("visibility_loss", asn)
-        event = self.open.get(key)
-        lost = [c for c in changes if c[1]]
-        back = [c for c in changes if not c[1]]
+        event = self.by_key.get(key)
+        first = min(self.losses[p].since for p in prefixes)
+        change = "updated"
+
+        if event is not None and first - event.last_loss > self.settings.loss_together:
+            # A new outage at a network that already had one going on.
+            del self.by_key[key]
+            event = None
 
         if event is None:
-            if not lost:
-                return
-
-            if self.warming_up:
-                return
-
-            event = Event(
-                id=new_event_id(),
-                kind="visibility_loss",
-                asn=asn,
-                started=min(self.lost_since[c[0]] for c in lost),
-                updated=self.now,
-                prefixes_usual=max(self.usual_count.get(asn, 0), len(lost)),
+            event, change = self._start(
+                key,
+                Event(new_event_id(), "visibility_loss", asn, started=first, updated=self.now,
+                      prefixes_usual=max(self.usual_count.get(asn, 0), len(prefixes))),
             )
-            event.timeline.append({"at": _iso(event.started), "text": "First withdrawals."})
-            widest = max(lost, key=lambda c: c[2])[0]
-            event.spread = spread_of(widest, self.withdrawn[widest])
-            self.open[key] = event
-            change = "opened"
-        else:
-            change = "updated"
 
-        for prefix, _, gone, usual_peers in lost:
+        if change == "opened":
+            widest = max(prefixes, key=lambda p: len(self.withdrawn.get(p, ())))
+            event.spread = spread_of(widest, self.withdrawn[widest])
+            event.started = min(event.started, min(self.withdrawn[widest].values()))
+            self._note(event, "First withdrawals.", event.started)
+
+        for prefix in prefixes:
+            gone, usual = len(self.withdrawn.get(prefix, ())), self.losses[prefix].usual
+            covering = self.covering(prefix)
+            event.prefixes[prefix] = (gone, usual, covering[0] if covering else None)
             event.open_prefixes.add(prefix)
-            event.prefixes.setdefault(prefix, self.now)
+            self.loss_event[prefix] = event
 
             if gone > event.peers:
-                event.peers, event.peers_usual = gone, usual_peers
+                event.peers, event.peers_usual = gone, usual
 
-        for prefix, *_ in back:
+        event.last_change = event.last_loss = self.now
+        event.peak = max(event.peak, len(event.open_prefixes))
+        dark = [p for p in event.open_prefixes if event.prefixes[p][2] is None]
+        event.dark_peak = max(event.dark_peak, len(dark))
+        event.dark_addresses = max(event.dark_addresses, _addresses(dark))
+        event.severity = _loss_severity(event)
+        self._mark(event, change, f"{_count(len(prefixes), 'prefix')} lost. {len(event.open_prefixes)} gone in total.")
+
+    def _losses_back(self, event: Event, prefixes: list[str]) -> None:
+        for prefix in prefixes:
             event.open_prefixes.discard(prefix)
+            event.prefixes[prefix] = (0, *event.prefixes[prefix][1:])
 
         event.last_change = self.now
-        event.peak = max(event.peak, len(event.open_prefixes))
-        event.severity = self._loss_severity(event)
-        notes = []
 
-        if lost:
-            notes.append(f"{len(lost)} prefix{'es' * (len(lost) > 1)} lost")
-
-        if back:
-            notes.append(f"{len(back)} back")
-
-        note = ", ".join(notes) + f". {len(event.open_prefixes)} still gone."
-
-        if not event.open_prefixes:
-            self._close(key, event, "restored", f"All {len(event.prefixes)} back." if len(event.prefixes) > 1 else "Back.")
+        if event.open_prefixes:
+            self._mark(event, "updated", f"{_count(len(prefixes), 'prefix')} back. {len(event.open_prefixes)} still gone.")
         else:
-            self._mark(event, change, note)
-
-    @staticmethod
-    def _loss_severity(event: Event) -> str:
-        share = event.peak / max(event.prefixes_usual, 1)
-
-        if event.peak >= 10 and share >= 0.5 or event.peak >= 200:
-            return "high"
-
-        if event.peak >= 20 or (event.peak >= 3 and share >= 0.5):
-            return "medium"
-
-        return "low"
-
-    def _close(self, key: tuple, event: Event, outcome: str, note: str) -> None:
-        event.ended = self.now
-        event.outcome = outcome
-        self.open.pop(key, None)
-        self._mark(event, "closed", note)
+            self._close(event, "restored", f"All {len(event.prefixes)} back." if len(event.prefixes) > 1 else "Back.")
 
     # -- origins -----------------------------------------------------------
 
     def _judge_origins(self) -> None:
         settings = self.settings
-        now = self.now
-        ready = []
+        touched: dict[str, tuple[Event, str, list[str]]] = {}
 
-        for key, candidate in list(self.candidates.items()):
-            if (
-                len(candidate.peers) >= settings.origin_min_peers
-                and len(candidate.peer_asns) >= settings.origin_min_peer_asns
-                and len(candidate.collectors) >= settings.origin_min_collectors
-            ):
-                ready.append((key, candidate))
-                del self.candidates[key]
-            elif now - candidate.last > settings.origin_window:
-                del self.candidates[key]
+        for prefix in self.foreign_dirty:
+            claims = self.foreign.get(prefix)
+            by_origin: dict[int, list[str]] = defaultdict(list)
 
-        for (prefix, origin), candidate in ready:
-            self.accepted[prefix].add(origin)
+            for peer, (origin, _) in (claims or {}).items():
+                by_origin[origin].append(peer)
 
-            if not self.warming_up:
-                self._new_origin(prefix, origin, candidate)
+            if not claims:
+                self.foreign.pop(prefix, None)
 
-        for key, event in list(self.open.items()):
-            if key[0] == "origin_change" and now - event.last_change >= settings.origin_quiet:
-                self._close(key, event, "settled", "No new prefixes for 30 minutes.")
+            owner = self._owner(prefix)
+            known = {e.other_asn for e in self.open.values() if e.kind == "origin_change" and prefix in e.open_prefixes} if self.open else set()
 
-    def _new_origin(self, prefix: str, origin: int, candidate: _Candidate) -> None:
-        usual = self._usual(prefix)
-        state, authorised = self.reference.rpki.validate(prefix, origin)
+            for origin in known | set(by_origin):
+                peers = by_origin.get(origin, [])
+                event = next((e for e in self.open.values() if e.kind == "origin_change" and e.other_asn == origin and prefix in e.open_prefixes), None)
 
-        if usual is not None:
-            if usual[1] < self.settings.min_usual_peers:
-                return  # hardly anyone carried it before, so nothing was normal
+                if event is not None:
+                    self._origin_moved(event, prefix, peers, touched)
+                elif (
+                    owner is not None
+                    and len(peers) >= settings.origin_min_peers
+                    and len({self.peer_asn.get(p) for p in peers}) >= settings.origin_min_peer_asns
+                    and len({p.partition(" ")[0] for p in peers}) >= settings.origin_min_collectors
+                    and is_public_asn(origin)
+                    and owner not in BEACON_ORIGINS
+                    and not is_measurement(prefix)
+                ):
+                    self._origin_new(prefix, origin, owner, peers, touched)
 
-            expected = usual[0]
-        elif state == "invalid_origin" and authorised:
-            # Not a prefix anyone normally announces, but the address space
-            # belongs to somebody else: a more specific route.
-            expected = authorised[0]
-        else:
-            return  # new address space being used for the first time
+        self.foreign_dirty.clear()
 
-        if not is_public_asn(origin) or expected in BEACON_ORIGINS or is_measurement(prefix):
-            return
+        for event, change, notes in touched.values():
+            if not event.open_prefixes:
+                self._close(event, "reverted", "Hardly anyone sees it any more.")
+                continue
 
-        key = ("origin_change", origin, expected)
-        event = self.open.get(key)
+            event.severity = self._origin_severity(event)
+            self._mark(event, change, " ".join(notes[:3]) or None)
+
+    def _origin_new(self, prefix: str, origin: int, owner: int, peers: list[str], touched: dict) -> None:
+        state = self.reference.rpki.validate(prefix, origin)[0]
+
+        if state == "valid" and self._usual(prefix) is None:
+            return  # a new, authorised piece of a larger block is not news
+
+        key = ("origin_change", origin, owner)
+        event = self.by_key.get(key)
         change = "updated"
+        since = {peer: self.foreign[prefix][peer][1] for peer in peers}
 
         if event is None:
-            event = Event(
-                id=new_event_id(),
-                kind="origin_change",
-                asn=expected,
-                other_asn=origin,
-                started=candidate.first,
-                updated=self.now,
-                rpki=state,
-                path=candidate.path,
-                prefixes_usual=self.usual_count.get(expected, 0),
+            event, change = self._start(
+                key,
+                Event(new_event_id(), "origin_change", owner, other_asn=origin, started=min(since.values()),
+                      updated=self.now, prefixes_usual=self.usual_count.get(owner, 0)),
             )
-            event.timeline.append({"at": _iso(candidate.first), "text": "First announcement."})
-            event.spread = spread_of(prefix, candidate.peers)
-            self.open[key] = event
-            change = "opened"
 
-        event.prefixes.setdefault(prefix, self.now)
-        event.peak = len(event.prefixes)
-        event.collectors |= candidate.collectors
+        if change == "opened":
+            event.path = self.sample_path.get((prefix, origin), [])
+            event.spread = spread_of(prefix, since)
+            self._note(event, "First announcement.", event.started)
 
-        if len(candidate.peers) > event.peers:
-            event.peers = len(candidate.peers)
-            event.peers_usual = usual[1] if usual else 0
-
-        # The worst state seen speaks for the event.
-        order = ("valid", "not_found", "invalid_length", "invalid_origin")
-        event.rpki = max(event.rpki or "valid", state, key=order.index)
+        usual = self._usual(prefix)
+        covering = self.covering(prefix)
+        event.prefixes[prefix] = (len(peers), usual[1] if usual else 0, covering[0] if covering else None)
+        event.open_prefixes.add(prefix)
+        event.rpki[prefix] = state
+        event.peak = max(event.peak, len(event.open_prefixes))
+        event.peers = max(event.peers, len(peers))
         event.last_change = self.now
-        event.severity = self._origin_severity(event)
-        self._mark(event, change, f"AS{origin} announced {prefix}, seen by {len(candidate.peers)} peers.")
+        entry = touched.setdefault(event.id, (event, change, []))
+        entry[2].append(f"AS{origin} announces {prefix}.")
+
+    def _origin_moved(self, event: Event, prefix: str, peers: list[str], touched: dict) -> None:
+        before = event.prefixes[prefix]
+        event.prefixes[prefix] = (len(peers), *before[1:])
+        event.peers = max(event.peers, len(peers))
+
+        if len(peers) < self.settings.origin_gone_peers:
+            event.open_prefixes.discard(prefix)
+            event.last_change = self.now
+            touched.setdefault(event.id, (event, "updated", []))[2].append(f"{prefix} is no longer announced by AS{event.other_asn}.")
+        elif abs(len(peers) - before[0]) >= max(10, 0.2 * before[0]):
+            event.last_change = self.now
+            touched.setdefault(event.id, (event, "updated", []))[2].append(f"{prefix} is now seen by {len(peers)} vantage points.")
 
     def _origin_severity(self, event: Event) -> str:
-        if event.rpki == "valid" or self.same_operator(event.asn, event.other_asn):
-            return "low"
-
-        if event.rpki == "invalid_origin":
+        if "invalid_origin" in event.rpki.values():
             return "high" if event.peers >= 50 else "medium"
+
+        # A piece of a larger block, with no RPKI against it, is usually a
+        # customer of the owner.
+        pieces = all(self._usual(prefix) is None for prefix in event.prefixes)
+
+        if pieces or self.same_operator(event.asn, event.other_asn) or set(event.rpki.values()) == {"valid"}:
+            return "low"
 
         return "medium" if event.peers >= 100 else "low"
 
@@ -574,10 +743,11 @@ class Detector:
             return False
 
         def words(network) -> list[str]:
-            return [w for w in "".join(c if c.isalnum() else " " for c in network.name.lower()).split() if len(w) > 2]
+            text = "".join(c if c.isalnum() else " " for c in network.name.lower())
+            return [w for w in text.split() if w not in GENERIC_WORDS and len(w) > 1]
 
         left, right = words(first), words(second)
-        return bool(left and right and left[0] == right[0])
+        return bool(left and right) and (left == right or (len(left) > 1 and left[:2] == right[:2]))
 
     # -- flapping ----------------------------------------------------------
 
@@ -588,59 +758,55 @@ class Detector:
         if now - self.flap_started >= settings.flap_bucket:
             flaps, self.flaps = self.flaps, {}
             self.flap_started = now
-            by_origin: dict[int, list[tuple[str, int, int]]] = defaultdict(list)
+            by_origin: dict[int, list[tuple[str, int, int, int]]] = defaultdict(list)
 
             for prefix, counts in flaps.items():
-                noisy = [n for n in counts.values() if n >= settings.flap_min_withdrawals]
-
-                if len(noisy) < settings.flap_min_peers:
-                    continue
-
+                noisy = [peer for peer, n in counts.items() if n >= settings.flap_min_withdrawals]
                 usual = self._usual(prefix)
 
-                if usual is None or usual[0] in BEACON_ORIGINS or usual[1] < settings.min_usual_peers:
+                if (
+                    usual is None
+                    or usual[1] < settings.min_usual_peers
+                    or usual[0] in BEACON_ORIGINS
+                    or prefix in self.loss_event  # already being told as a loss
+                    or len(noisy) < max(settings.flap_min_peers, settings.flap_min_share * usual[1])
+                    or len({self.peer_asn.get(p) for p in noisy}) < settings.flap_min_peer_asns
+                ):
                     continue
 
-                by_origin[usual[0]].append((prefix, len(noisy), max(noisy)))
+                by_origin[usual[0]].append((prefix, len(noisy), usual[1], max(counts.values())))
 
             if not self.warming_up:
                 for asn, prefixes in by_origin.items():
                     self._flapping(asn, prefixes)
 
-        for key, event in list(self.open.items()):
-            if key[0] == "flapping" and now - event.last_change >= settings.flap_quiet:
-                self._close(key, event, "settled", "Quiet for 20 minutes.")
+        for event in list(self.open.values()):
+            if event.kind == "flapping" and now - event.last_change >= settings.flap_quiet:
+                self._close(event, "settled", "Quiet for 20 minutes.")
 
-    def _flapping(self, asn: int, prefixes: list[tuple[str, int, int]]) -> None:
+    def _flapping(self, asn: int, prefixes: list[tuple[str, int, int, int]]) -> None:
         key = ("flapping", asn)
-        event = self.open.get(key)
+        event = self.by_key.get(key)
         change = "updated"
 
         if event is None:
-            event = Event(
-                id=new_event_id(),
-                kind="flapping",
-                asn=asn,
-                started=self.now - self.settings.flap_bucket,
-                updated=self.now,
-                prefixes_usual=self.usual_count.get(asn, 0),
+            event, change = self._start(
+                key,
+                Event(new_event_id(), "flapping", asn, started=self.now - self.settings.flap_bucket,
+                      updated=self.now, prefixes_usual=self.usual_count.get(asn, 0)),
             )
-            self.open[key] = event
-            change = "opened"
 
-        for prefix, _, _ in prefixes:
-            event.prefixes.setdefault(prefix, self.now)
+        for prefix, noisy, usual, _ in prefixes:
+            event.prefixes[prefix] = (noisy, usual, None)
 
-        event.peers = max([event.peers, *(peers for _, peers, _ in prefixes)])
+            if noisy > event.peers:
+                event.peers, event.peers_usual = noisy, usual
+
         event.peak = max(event.peak, len(prefixes))
         event.last_change = self.now
         event.severity = "medium" if event.peak >= 20 else "low"
-        most = max(times for _, _, times in prefixes)
-        self._mark(
-            event,
-            change,
-            f"{len(prefixes)} prefix{'es' * (len(prefixes) > 1)} withdrawn up to {most} times in 10 minutes.",
-        )
+        most = max(times for *_, times in prefixes)
+        self._mark(event, change, f"{_count(len(prefixes), 'prefix')} withdrawn up to {most} times in 10 minutes.")
 
     # -- output ------------------------------------------------------------
 
@@ -657,7 +823,7 @@ class Detector:
 
     def describe(self, event: Event) -> dict:
         """The public JSON shape. The API returns it unchanged."""
-        listed = sorted(event.open_prefixes or event.prefixes)
+        listed = sorted(event.open_prefixes or event.prefixes)[: self.settings.max_prefixes_listed]
         body = {
             "id": event.id,
             "kind": event.kind,
@@ -669,27 +835,64 @@ class Detector:
             "ended_at": _iso(event.ended),
             "duration_seconds": int((event.ended or self.now) - event.started),
             "network": self.network(event.asn),
-            "prefixes": listed[: self.settings.max_prefixes_listed],
+            "prefixes": listed,
             "prefix_count": len(event.prefixes),
             "prefixes_usual": event.prefixes_usual,
             "peers": event.peers,
+            # Where each listed prefix stands: how many vantage points take
+            # part right now, how many normally carry it, and the broader
+            # route that still covers it, if any.
+            "now": [
+                {"prefix": p, "peers": event.prefixes[p][0], "peers_usual": event.prefixes[p][1], "covered_by": event.prefixes[p][2]}
+                for p in listed
+            ],
             "timeline": event.timeline,
         }
 
         if event.kind == "visibility_loss":
             body["prefixes_gone"] = len(event.open_prefixes)
             body["prefixes_gone_peak"] = event.peak
-            # The baseline is hours old, so slightly more peers can turn up.
+            body["prefixes_dark_peak"] = event.dark_peak
+            body["addresses_dark"] = event.dark_addresses
+
+        if event.kind != "origin_change":
+            # The baseline is hours old, so slightly more can turn up.
             body["peers_usual"] = max(event.peers_usual, event.peers)
 
         if event.kind == "origin_change":
+            order = ("valid", "not_found", "invalid_length", "invalid_origin")
+            states = Counter(event.rpki.values())
             body["new_origin"] = self.network(event.other_asn)
-            body["rpki"] = event.rpki
+            body["rpki"] = max(states, key=order.index)
+            body["rpki_counts"] = dict(states)
             body["same_operator_hint"] = self.same_operator(event.asn, event.other_asn)
             body["as_path"] = [self.network(asn) for asn in collapse(event.path)]
 
         body["summary"] = summarise(body)
         return body
+
+
+def _addresses(prefixes: Iterable[str]) -> int:
+    """IPv4 addresses in these prefixes. IPv6 space is too uneven to count."""
+    networks = [n for n in map(ipaddress.ip_network, prefixes) if n.version == 4]
+    return sum(n.num_addresses for n in ipaddress.collapse_addresses(networks))
+
+
+def _loss_severity(event: Event) -> str:
+    dark, usual = event.dark_peak, max(event.prefixes_usual, 1)
+
+    if not dark:
+        return "low"  # a broader route still covers all of it
+
+    share = dark / usual
+
+    if dark >= 200 or (dark >= 10 and share >= 0.5) or event.dark_addresses >= 1_000_000:
+        return "high"
+
+    if dark >= usual or dark >= 20 or (dark >= 3 and share >= 0.5) or event.dark_addresses >= 65_536:
+        return "medium"
+
+    return "low"
 
 
 def collapse(path: list[int]) -> list[int]:
@@ -713,24 +916,33 @@ def summarise(event: dict) -> str:
         other = f"{other} (AS{event['new_origin']['asn']})"
 
     if event["kind"] == "visibility_loss":
-        peak, usual = event["prefixes_gone_peak"], event["prefixes_usual"]
-        what = f"all {_count(usual, 'prefix')}" if peak >= usual > 1 else (
-            "its only prefix" if usual <= 1 else f"{peak:,} of {_count(usual, 'prefix')}"
+        peak, dark, usual = event["prefixes_gone_peak"], event["prefixes_dark_peak"], event["prefixes_usual"]
+        back = event["outcome"] == "restored"
+
+        if not dark:
+            ending = "and announced them again" if back else "but broader routes still cover them"
+            one = "and announced it again" if back else "but a broader route still covers it"
+            return f"{name} withdrew {peak:,} of its {_count(usual, 'prefix')}, {ending if peak > 1 else one}."
+
+        what = "its only prefix" if usual <= 1 else (
+            f"all {_count(usual, 'prefix')}" if dark >= usual else f"{dark:,} of its {_count(usual, 'prefix')}"
         )
-
-        if event["outcome"] == "restored":
-            return f"{name} lost {what}, and got them back." if peak > 1 else f"{name} lost {what}, and got it back."
-
-        return f"{name} lost {what}."
+        return f"{name} lost {what}" + (f", and got {'them' if dark > 1 else 'it'} back." if back else ".")
 
     if event["kind"] == "origin_change":
+        count, states = event["prefix_count"], event["rpki_counts"]
         verdict = {
             "invalid_origin": "RPKI says it shouldn't.",
             "invalid_length": "RPKI says the prefix is too specific.",
             "valid": "RPKI says that's fine.",
             "not_found": "No RPKI record covers it.",
         }[event["rpki"]]
-        return f"{other} is announcing {_count(event['prefix_count'], 'prefix')} that normally belong{'s' * (event['prefix_count'] == 1)} to {name.rstrip('.')}. {verdict}"
+
+        if event["rpki"] == "invalid_origin" and len(states) > 1:
+            verdict = f"RPKI rejects {states['invalid_origin']:,} of them."
+
+        verb = "announced" if event["status"] == "closed" and event["outcome"] == "reverted" else "is announcing"
+        return f"{other} {verb} {_count(count, 'prefix')} normally announced by {name.rstrip('.')}. {verdict}"
 
     return f"{name} has {_count(event['prefix_count'], 'prefix')} flapping."
 

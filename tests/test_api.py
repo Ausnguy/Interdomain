@@ -141,8 +141,8 @@ def test_events_filter_and_paginate(client, owner):
 
 def test_events_by_time_and_impact(client, owner):
     who = {"network": {"asn": 8, "name": "Eight", "country": "SE"}, "prefixes_usual": 10}
-    small = body(**who, started_at="2026-01-01T10:00:30Z", prefixes_gone=1)
-    large = body(**who, started_at="2026-01-01T09:59:59Z", prefixes_gone=9, prefix_count=9)
+    small = body(**who, started_at="2026-01-01T10:00:30Z", prefixes_dark_peak=1)
+    large = body(**who, started_at="2026-01-01T09:59:59Z", prefixes_dark_peak=9, prefix_count=9)
     store(owner, small, large)
 
     def ids(query):

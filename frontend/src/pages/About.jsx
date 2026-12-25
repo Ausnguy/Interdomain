@@ -13,17 +13,17 @@ export function About() {
 
       <h2>What counts as something happening</h2>
       <h3><Mark kind="visibility_loss" severity="medium" /> Lost visibility</h3>
-      <p>RIPE publishes how many vantage points normally carry each route. When at least 60% of them withdraw it, and it stays that way for two minutes, we call it lost. Lost routes of one network become one event. It closes when the routes are back.</p>
+      <p>RIPE publishes how many vantage points normally carry each route. When at least 60% of them withdraw it, and it stays that way for two minutes, we call it lost. Routes one network loses together become one event, and it closes when they are back. If a broader route still covers the addresses, we say so, because most traffic will still get through.</p>
       <h3><Mark kind="origin_change" severity="medium" /> New origin</h3>
-      <p>A route announced by a network that doesn't normally announce it, seen by at least 10 vantage points on 3 collectors. We check it against RPKI, the public record of who may announce what. We never call it a hijack, because the route alone can't tell you that.</p>
+      <p>A route announced by a network that doesn't normally announce it, or a piece of somebody else's block, seen by at least 10 vantage points in 5 networks and 3 collectors. It closes when they stop seeing it. We check it against RPKI, the public record of who may announce what. We never call it a hijack, because the route alone can't tell you that.</p>
       <h3><Mark kind="flapping" severity="medium" /> Flapping</h3>
-      <p>A route withdrawn at least four times in ten minutes by at least 20 vantage points each. Often a failing link or a misbehaving router.</p>
+      <p>A route withdrawn at least four times in ten minutes as seen by at least a quarter of the vantage points that carry it. Often a failing link or a misbehaving router.</p>
 
       <h2>Where it is blind</h2>
       <ul>
         <li>We see routes, not traffic. A network can be reachable with a broken route, and broken with perfect ones.</li>
         <li>What's normal comes from a RIPE snapshot that is up to eight hours old.</li>
-        <li>After a restart the detector listens for 15 minutes before it says anything. Events that were open are marked as lost track of.</li>
+        <li>After a restart the detector listens for 15 minutes before it says anything. What is still broken then, it reports. Events that were open are marked as lost track of.</li>
         <li>The country is where the network is registered, which isn't always where it is.</li>
         <li>A quiet page means nothing crossed these thresholds. It doesn't mean the internet is fine.</li>
       </ul>

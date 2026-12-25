@@ -55,7 +55,7 @@ export function outcome(event, now = Date.now()) {
   if (event.status === 'open') {
     const lasted = duration((now - Date.parse(event.started_at)) / 1000)
     if (event.kind === 'visibility_loss') return `still gone after ${lasted}`
-    return event.kind === 'flapping' ? `at it for ${lasted}` : `watching for ${lasted}`
+    return event.kind === 'flapping' ? `at it for ${lasted}` : `going on for ${lasted}`
   }
 
   const lasted = duration(event.duration_seconds)
@@ -65,7 +65,8 @@ export function outcome(event, now = Date.now()) {
       restored: `back after ${lasted}`,
       not_restored: 'never came back',
       interrupted: 'we lost track',
-      settled: event.kind === 'flapping' ? `calm after ${lasted}` : 'no more changes',
+      settled: event.kind === 'flapping' ? `calm after ${lasted}` : 'it stayed that way',
+      reverted: `over after ${lasted}`,
     }[event.outcome] ?? 'over'
   )
 }

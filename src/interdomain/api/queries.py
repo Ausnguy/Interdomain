@@ -22,6 +22,7 @@ HOUR_TOTALS = """
 EVENT_TOTALS = """
     SELECT
         COUNT(*) FILTER (WHERE started_at >= date_trunc('minute', NOW()) - INTERVAL '59 minutes'),
+        COUNT(*) FILTER (WHERE severity >= 2 AND started_at >= date_trunc('minute', NOW()) - INTERVAL '59 minutes'),
         COUNT(*) FILTER (WHERE is_open)
     FROM events
 """
@@ -46,7 +47,7 @@ ACTIVITY = """
 # How much of a network is affected, weighed by how much that is.
 IMPACT = """
     severity DESC,
-    COALESCE((body->>'prefixes_gone')::float / GREATEST((body->>'prefixes_usual')::float, 1), 0)
+    COALESCE((body->>'prefixes_dark_peak')::float / GREATEST((body->>'prefixes_usual')::float, 1), 0)
         * ln(1 + (body->>'prefix_count')::float) DESC,
 """
 
@@ -54,7 +55,7 @@ IMPACT = """
 def status(conn, feed_healthy: bool) -> dict:
     row = conn.execute(STATUS).fetchone()
     announced, withdrawn, minutes = conn.execute(HOUR_TOTALS).fetchone()
-    recent, still_open = conn.execute(EVENT_TOTALS).fetchone()
+    recent, notable, still_open = conn.execute(EVENT_TOTALS).fetchone()
 
     if row is None:
         state, age = "offline", None
@@ -75,7 +76,7 @@ def status(conn, feed_healthy: bool) -> dict:
         "peers_heard": row[6] if row else 0,
         "recording_since": row[7] if row else None,
         "stream": "up" if feed_healthy else "down",
-        "last_hour": {"announcements": announced, "withdrawals": withdrawn, "events": recent, "minutes_heard": minutes},
+        "last_hour": {"announcements": announced, "withdrawals": withdrawn, "events": recent, "notable_events": notable, "minutes_heard": minutes},
         "open_events": still_open,
     }
 

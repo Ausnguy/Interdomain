@@ -16,7 +16,7 @@ def detector():
     names = {
         OWNER: Network(OWNER, "Acme Networks", "ACME", "US"),
         OTHER: Network(OTHER, "Rival Hosting", "RIVAL", "DE"),
-        FRIEND: Network(FRIEND, "Acme Cloud", "ACME-2", "US"),
+        FRIEND: Network(FRIEND, "ACME Networks LLC", "ACME-2", "US"),
     }
     rpki = Rpki.from_roas([{"asn": OWNER, "prefix": "10.0.0.0/24", "maxLength": 24}, {"asn": OWNER, "prefix": "10.9.0.0/16", "maxLength": 16}])
     found = Detector(Reference(routes, names, rpki, T0), Settings(warmup=0))
@@ -57,7 +57,7 @@ def test_a_loss_needs_most_peers_and_time(detector):
     assert change == "opened"
     assert body["kind"] == "visibility_loss"
     assert body["prefixes_gone"] == 2 and body["peers"] == 80 and body["peers_usual"] == PEERS
-    assert body["summary"] == "Acme Networks lost 2 of 20 prefixes."
+    assert body["summary"] == "Acme Networks lost 2 of its 20 prefixes."
     assert detector.tick() == []  # nothing new, nothing said
 
 
@@ -105,7 +105,7 @@ def quiet(detector, start, end):
 def test_a_peer_going_down_takes_its_vote_with_it(detector):
     everyone(detector, T0 + 1, peers=range(65), withdraw=OWNED[:1])
     detector.tick()
-    for peer in range(10):
+    for peer in range(35):
         detector.process({"timestamp": T0 + 5, "type": "STATE", "state": "down", "peer": f"192.0.2.{peer}", "host": f"rrc{peer % 5:02d}.ripe.net"})
     assert quiet(detector, 10, 300) == []
 
@@ -151,7 +151,7 @@ def test_private_origins_are_ignored(detector):
 
 
 def test_a_sibling_is_probably_housekeeping(detector):
-    everyone(detector, T0 + 1, announce=["10.0.0.0/24"], origin=FRIEND)
+    everyone(detector, T0 + 1, announce=["10.0.1.0/24"], origin=FRIEND)
     body = detector.describe(only(detector.tick())[0])
     assert body["same_operator_hint"] is True and body["severity"] == "low"
 
@@ -208,7 +208,7 @@ def test_the_timeline_is_bounded(detector):
         everyone(detector, at, announce=OWNED[:1])
         detector.tick()
         everyone(detector, at + 5, withdraw=OWNED[:1])
-    event = detector.open[("visibility_loss", OWNER)]
+    event = detector.by_key[("visibility_loss", OWNER)]
     assert len(event.timeline) <= detector.settings.max_timeline
     assert event.timeline[1]["text"].startswith("20 prefixes lost")
 
@@ -231,3 +231,145 @@ def test_spread_is_the_real_order(detector):
     assert spread["prefix"] == OWNED[0] and len(times) == 80
     assert times[0] == 0 and times[-1] == pytest.approx(7.9)
     assert set(spread["collectors"]) == {f"rrc{n:02d}" for n in range(5)}
+
+
+# -- found by an outside reviewer, each of these once went wrong ------------
+
+
+@pytest.fixture
+def slow_start():
+    """Still listening for its first 15 minutes, with a /16 around the /24s."""
+    routes = {prefix: {OWNER: PEERS} for prefix in OWNED} | {"10.20.0.0/22": {OWNER: PEERS}}
+    rpki = Rpki.from_roas([{"asn": OWNER, "prefix": "10.0.0.0/24", "maxLength": 24}])
+    found = Detector(Reference(routes, {}, rpki, T0), Settings(warmup=900))
+    found.process(update(0, T0))
+    return found
+
+
+def test_an_outage_that_began_while_learning_is_reported_afterwards(slow_start):
+    everyone(slow_start, T0 + 1, withdraw=OWNED)
+    assert quiet(slow_start, 5, 890) == []
+    event, change = only(quiet(slow_start, 890, 930))
+    assert change == "opened" and event.started == T0 + 1
+
+
+def test_a_hijack_that_began_while_learning_is_reported_afterwards(slow_start):
+    everyone(slow_start, T0 + 1, announce=["10.0.0.0/24"], origin=OTHER)
+    assert quiet(slow_start, 5, 890) == []
+    event, change = only(quiet(slow_start, 890, 930))
+    assert change == "opened" and event.severity == "high"
+
+
+def test_severity_follows_the_witnesses(detector):
+    everyone(detector, T0 + 1, peers=range(12), announce=["10.0.0.0/24"], origin=OTHER)
+    event, _ = only(detector.tick())
+    assert event.severity == "medium"
+    everyone(detector, T0 + 6, announce=["10.0.0.0/24"], origin=OTHER)
+    event, change = only(detector.tick())
+    assert change == "updated" and event.severity == "high" and event.peers == PEERS
+
+
+def test_an_origin_change_ends_when_the_route_does(detector):
+    everyone(detector, T0 + 1, announce=["10.0.0.0/24"], origin=OTHER)
+    first, _ = only(detector.tick())
+    everyone(detector, T0 + 10, peers=range(50), announce=["10.0.0.0/24"], origin=OWNER)
+    everyone(detector, T0 + 10, peers=range(50, PEERS), withdraw=["10.0.0.0/24"])
+    event, change = only(detector.tick())
+    assert change == "closed" and event.outcome == "reverted"
+    assert "announced 1 prefix" in detector.describe(event)["summary"]
+
+    # The same again soon is the same event, not a second one...
+    everyone(detector, T0 + 20, announce=["10.0.0.0/24"], origin=OTHER)
+    event, change = only(detector.tick())
+    assert event is first and event.ended is None
+
+    # ...and an hour later it is news.
+    everyone(detector, T0 + 30, announce=["10.0.0.0/24"], origin=OWNER)
+    quiet(detector, 31, 3700)
+    everyone(detector, T0 + 3700, announce=["10.0.0.0/24"], origin=OTHER)
+    event, change = only(detector.tick())
+    assert change == "opened" and event is not first
+
+
+def test_a_piece_of_a_larger_block_without_rpki(slow_start):
+    quiet(slow_start, 5, 930)
+    everyone(slow_start, T0 + 931, announce=["10.20.1.0/24"], origin=OTHER)
+    event, _ = only(slow_start.tick())
+    body = slow_start.describe(event)
+    assert body["network"]["asn"] == OWNER and body["rpki"] == "not_found"
+    assert body["now"][0]["covered_by"] == "10.20.0.0/22"
+
+
+def test_a_covered_loss_is_told_as_one():
+    routes = {prefix: {OWNER: PEERS} for prefix in OWNED} | {"10.0.0.0/16": {OWNER: PEERS}}
+    detector = Detector(Reference(routes, {OWNER: Network(OWNER, "Acme")}), Settings(warmup=0))
+    detector.process(update(0, T0))
+    everyone(detector, T0 + 1, withdraw=OWNED)
+    body = detector.describe(only(quiet(detector, 5, 140))[0])
+    assert body["severity"] == "low" and body["prefixes_dark_peak"] == 0
+    assert body["summary"] == "Acme withdrew 20 of its 21 prefixes, but broader routes still cover them."
+
+
+def test_dead_sessions_are_not_a_recovery(detector):
+    everyone(detector, T0 + 1, withdraw=OWNED[:1])
+    assert only(quiet(detector, 5, 140))[1] == "opened"
+    for peer in range(80):
+        detector.process({"timestamp": T0 + 141, "type": "STATE", "state": "down", "peer": f"192.0.2.{peer}", "host": f"rrc{peer % 5:02d}.ripe.net"})
+    assert not [c for _, c in quiet(detector, 142, 200) if c == "closed"]
+
+
+def test_recovery_is_seen_after_the_baseline_forgot(detector):
+    everyone(detector, T0 + 1, withdraw=OWNED[:1])
+    assert only(quiet(detector, 5, 140))[1] == "opened"
+    detector.set_reference(Reference({p: {OWNER: PEERS} for p in OWNED[1:]} | {OWNED[0]: {OWNER: 4}}))
+    everyone(detector, T0 + 150, announce=OWNED[:1])
+    assert only(detector.tick())[1] == "closed"
+
+
+def test_a_clock_in_the_future_changes_nothing():
+    routes = {prefix: {OWNER: PEERS} for prefix in OWNED}
+    detector = Detector(Reference(routes), Settings(warmup=0), wall_clock=lambda: T0 + 200)
+    detector.process(update(0, T0))
+    detector.process(update(1, T0 + 86400))
+    assert detector.now == T0
+    everyone(detector, T0 + 1, withdraw=OWNED)
+    assert only(quiet(detector, 5, 140))[1] == "opened"
+
+
+def test_a_second_outage_is_a_second_event(detector):
+    everyone(detector, T0 + 1, withdraw=OWNED[:3])
+    first = only(quiet(detector, 5, 140))[0]
+    quiet(detector, 140, 900)
+    everyone(detector, T0 + 900, withdraw=OWNED[5:9])
+    second, change = only(quiet(detector, 901, 1040))
+    assert change == "opened" and second is not first
+    everyone(detector, T0 + 1050, announce=OWNED[:3])
+    event, change = only(detector.tick())
+    assert event is first and change == "closed"
+
+
+def test_china_and_china_are_not_one_company():
+    names = {1: Network(1, "China Mobile Communications"), 2: Network(2, "China Unicom Backbone"), 3: Network(3, "Acme Inc."), 4: Network(4, "ACME LLC")}
+    detector = Detector(Reference({}, names))
+    assert not detector.same_operator(1, 2)
+    assert detector.same_operator(3, 4)
+
+
+def test_an_invalid_origin_is_never_played_down(detector):
+    everyone(detector, T0 + 1, announce=["10.0.0.0/24"], origin=FRIEND)
+    assert only(detector.tick())[0].severity == "high"
+
+
+def test_stray_peers_do_not_make_an_origin_usual():
+    detector = Detector(Reference({"10.0.0.0/24": {OWNER: 300, OTHER: 2}}), Settings(warmup=0))
+    detector.process(update(0, T0))
+    everyone(detector, T0 + 1, announce=["10.0.0.0/24"], origin=OTHER)
+    assert only(detector.tick())[1] == "opened"
+
+
+def test_after_giving_up_one_late_withdrawal_is_not_news(detector):
+    everyone(detector, T0 + 1, peers=range(90), withdraw=OWNED[:1])
+    assert only(quiet(detector, 5, 140))[1] == "opened"
+    assert [c for _, c in quiet(detector, 140, 22_000)] == ["closed"]
+    everyone(detector, T0 + 22_001, peers=range(90, 95), withdraw=OWNED[:1])
+    assert quiet(detector, 22_005, 22_400) == []

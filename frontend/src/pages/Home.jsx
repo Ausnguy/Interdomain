@@ -22,7 +22,7 @@ function Headline({ status, error, retry }) {
       </>
     ) : <h1>&nbsp;</h1>
   }
-  const { announcements, withdrawals, events, minutes_heard: minutes } = status.last_hour
+  const { announcements, withdrawals, events, notable_events: notable, minutes_heard: minutes } = status.last_hour
   const updates = announcements + withdrawals
   // Never claim an hour we did not hear.
   const span = minutes >= 58 ? 'the last hour' : `${plural(minutes, 'minute')} of listening`
@@ -41,12 +41,13 @@ function Headline({ status, error, retry }) {
   return (
     <>
       <h1>
-        {count(updates)} routing updates in {span}. {events ? `${count(events)} ${events === 1 ? 'thing' : 'things'} actually happened.` : status.state === 'learning' ? 'Give us a minute to understand them.' : 'None of it crossed our thresholds.'}
+        {count(updates)} routing updates in {span}. {notable ? `${count(notable)} worth a look.` : status.state === 'learning' ? 'Give us a minute to understand them.' : 'Nothing big broke.'}
       </h1>
       <p className="lead">
         {status.state === 'learning'
           ? 'The detector just started. It listens for 15 minutes before it says anything, so the first events are on their way.'
           : 'BGP is how networks tell each other where everything is. It never stops talking. We read what the RIPE collectors hear, and keep the parts where something broke.'}
+        {events > notable && ` ${plural(events - notable, 'smaller thing')} happened too.`}
       </p>
     </>
   )
@@ -115,7 +116,7 @@ const LEVELS = { medium: 'Notable', low: 'Everything' }
 export function Home() {
   useTitle('')
   const [kind, setKind] = useState('')
-  const [level, setLevel] = useState('low')
+  const [level, setLevel] = useState('medium')
   const [minute, setMinute] = useState(null)
   const [live, setLive] = useState(null)
   const [arrived, setArrived] = useState([])
@@ -232,7 +233,7 @@ export function Home() {
             <EventLog
               events={visible}
               fresh={admitted}
-              empty={minute ? <p>Nothing started in that minute.</p> : <p>Quiet. BGP is still noisy, but nothing crossed our thresholds.</p>}
+              empty={minute ? <p>Nothing started in that minute.</p> : <p>{level === 'medium' ? 'Nothing big so far. Everything has the small ones.' : 'Quiet. BGP is still noisy, but nothing crossed our thresholds.'}</p>}
             />
           )}
           {!minute && cursor && <button type="button" onClick={loadMore} disabled={more.busy}>{more.busy ? 'Loading older events' : 'Load older events'}</button>}
