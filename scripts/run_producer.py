@@ -5,9 +5,9 @@ can't always keep up over a long distance: it falls minutes behind and is then
 disconnected for being slow.
 """
 
+import multiprocessing
 from pathlib import Path
 import sys
-import threading
 import time
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +26,7 @@ from interdomain.streaming.kafka import (
     produce_bgp_event,
 )
 
-REPORT_SECONDS = 30
+REPORT_SECONDS = 60
 
 
 def gap_message(hosts: list[str], now: float) -> dict:
@@ -35,12 +35,19 @@ def gap_message(hosts: list[str], now: float) -> dict:
     return {"type": "INTERDOMAIN_GAP", "timestamp": now, "hosts": hosts}
 
 
-def listen(hosts: list[str], producer, stats: DeliveryStats, stop: threading.Event) -> None:
+def listen(hosts: list[str]) -> None:
+    """One connection, in its own process: four of them in threads spend most
+    of their time waiting for each other."""
     client = RipeRisClient(hosts)
+    producer = create_producer()
+    stats = DeliveryStats()
+    name = ", ".join(host.partition(".")[0] for host in hosts)
     failures = 0
     connected_before = False
+    reported_at = time.monotonic()
+    reported = 0
 
-    while not stop.is_set():
+    while True:
         try:
             client.connect()
 
@@ -48,24 +55,36 @@ def listen(hosts: list[str], producer, stats: DeliveryStats, stop: threading.Eve
                 produce_bgp_event(producer, gap_message(hosts, time.time()), on_delivery=stats.on_delivery)
 
             connected_before = True
-            print(f"Listening to {len(hosts)} collectors: {', '.join(h.partition('.')[0] for h in hosts)}")
+            print(f"Listening to {name}")
 
             for event in client.messages():
                 # A message arrived, so the connection is healthy again.
                 failures = 0
                 produce_bgp_event(producer, event, on_delivery=stats.on_delivery)
+                now = time.monotonic()
 
-                if stop.is_set():
-                    break
+                if now - reported_at >= REPORT_SECONDS:
+                    print(
+                        f"{(stats.delivered - reported) / (now - reported_at):,.0f} msg/s, "
+                        f"{stats.failed:,} failed: {name}"
+                    )
+                    reported, reported_at = stats.delivered, now
+
+        except KeyboardInterrupt:
+            break
 
         except Exception as exc:
             delay = backoff_delay(failures)
             failures += 1
-            print(f"Connection for {hosts[0]} and others: {exc!r}. Reconnecting in {delay:.1f}s")
-            stop.wait(delay)
+            print(f"Lost {name}: {exc!r}. Reconnecting in {delay:.1f}s")
+            time.sleep(delay)
 
         finally:
             client.close()
+
+    # flush() waits for outstanding messages; it returns how many are still
+    # unconfirmed after the timeout.
+    print(f"Stopped {name}. {producer.flush(10)} messages unconfirmed.")
 
 
 def wait_for_hosts() -> list[str]:
@@ -82,40 +101,23 @@ def wait_for_hosts() -> list[str]:
 
 
 def main():
-    producer = create_producer()
-    stats = DeliveryStats()
-    stop = threading.Event()
     groups = split_hosts(wait_for_hosts(), RIPE_CONNECTIONS)
-    threads = [
-        threading.Thread(target=listen, args=(group, producer, stats, stop), daemon=True) for group in groups
-    ]
+    workers = [multiprocessing.Process(target=listen, args=(group,), daemon=True) for group in groups]
 
-    for thread in threads:
-        thread.start()
-
-    delivered = 0
+    for worker in workers:
+        worker.start()
 
     try:
-        while True:
-            time.sleep(REPORT_SECONDS)
-            print(
-                f"{(stats.delivered - delivered) / REPORT_SECONDS:,.0f} msg/s | "
-                f"confirmed {stats.delivered:,} | failed {stats.failed:,}"
-            )
-            delivered = stats.delivered
+        # listen() never returns by itself. If one does die, stop everything
+        # and let the supervisor start again, rather than run half deaf.
+        while all(worker.is_alive() for worker in workers):
+            time.sleep(2)
+
+        sys.exit("A connection's process died.")
 
     except KeyboardInterrupt:
-        print("\nStopping producer.")
-
-    stop.set()
-
-    for thread in threads:
-        thread.join(timeout=5)
-
-    # flush() waits for outstanding messages and fires their callbacks;
-    # it returns how many are still unconfirmed after the timeout.
-    unconfirmed = producer.flush(10)
-    print(f"Stopped. Confirmed {stats.delivered:,} | failed {stats.failed:,} | unconfirmed {unconfirmed}")
+        for worker in workers:
+            worker.join(timeout=15)
 
 
 if __name__ == "__main__":
