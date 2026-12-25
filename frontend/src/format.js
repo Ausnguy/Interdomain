@@ -35,39 +35,37 @@ export function utcDay(iso) {
 export const localTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'long' })
 
 export const KINDS = {
-  visibility_loss: { name: 'Lost visibility', short: 'lost' },
-  origin_change: { name: 'New origin', short: 'origin' },
+  visibility_loss: { name: 'Visibility loss', short: 'lost' },
+  origin_change: { name: 'Origin change', short: 'origin' },
   flapping: { name: 'Flapping', short: 'flap' },
 }
 
 export const RPKI = {
   valid: 'valid',
   not_found: 'not found',
-  invalid_origin: 'invalid, wrong AS',
-  invalid_length: 'invalid, too specific',
+  invalid_origin: 'invalid (origin AS)',
+  invalid_length: 'invalid (max length)',
 }
 
-/** "nothing recorded" only means something with a date on it. */
-export const since = (iso) => (iso ? `since ${utcTime(iso)} UTC on ${utcDay(iso)}` : 'yet')
+export const since = (iso) => (iso ? `since ${utcTime(iso)} UTC on ${utcDay(iso)}` : 'so far')
 
-/** What state an event is in, in a few words. */
+/** Status column text. */
 export function outcome(event, now = Date.now()) {
   if (event.status === 'open') {
     const lasted = duration((now - Date.parse(event.started_at)) / 1000)
-    if (event.kind === 'visibility_loss') return `still gone after ${lasted}`
-    return event.kind === 'flapping' ? `at it for ${lasted}` : `going on for ${lasted}`
+    return `ongoing, ${lasted}`
   }
 
   const lasted = duration(event.duration_seconds)
 
   return (
     {
-      restored: `back after ${lasted}`,
-      not_restored: 'never came back',
-      interrupted: 'we lost track',
-      settled: event.kind === 'flapping' ? `calm after ${lasted}` : 'it stayed that way',
-      reverted: `over after ${lasted}`,
-    }[event.outcome] ?? 'over'
+      restored: `restored after ${lasted}`,
+      not_restored: 'not restored after 6 h',
+      interrupted: 'interrupted',
+      settled: event.kind === 'flapping' ? `stopped after ${lasted}` : 'became permanent',
+      reverted: `ended after ${lasted}`,
+    }[event.outcome] ?? 'closed'
   )
 }
 

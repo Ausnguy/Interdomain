@@ -90,7 +90,7 @@ def test_a_loss_closes_when_the_routes_return(detector):
     event, change = only(detector.tick())
     body = detector.describe(event)
     assert change == "closed" and body["outcome"] == "restored" and body["status"] == "closed"
-    assert body["summary"] == "Acme Networks lost all 20 prefixes, and got them back."
+    assert body["summary"] == "Acme Networks lost all 20 prefixes, now restored."
 
 
 def quiet(detector, start, end):
@@ -467,7 +467,7 @@ def test_a_planned_move_is_cleared_once_rpki_catches_up(detector):
     event, change = only(quiet(detector, 5, 10))
     body = detector.describe(event)
     assert change == "updated" and body["rpki"] == "valid" and body["severity"] == "low"
-    assert body["timeline"][-1]["text"] == "RPKI now allows it."
+    assert body["timeline"][-1]["text"] == "RPKI status changed to valid."
     assert not detector.wants_rpki and quiet(detector, 10, 60) == []
 
 

@@ -9,7 +9,7 @@ import { useTitle } from '../useTitle.js'
 const split = (text) => text.split(/[\s,]+/).filter(Boolean)
 const EMPTY = { kinds: [], asns: '', prefixes: '', countries: '', min_severity: 'low' }
 
-/** Turn what was typed into a filter the server accepts, or say what is wrong. */
+/** Form values to a filter the server accepts, plus any errors. */
 function parse(form) {
   const asns = split(form.asns).map((text) => text.replace(/^as/i, ''))
   const countries = split(form.countries).map((text) => text.toUpperCase())
@@ -33,10 +33,10 @@ function parse(form) {
 const with5 = (query) => `${query ? `${query}&` : '?'}last=5`
 
 const SNIPPETS = {
-  Terminal: (query, host) => `# One sentence a line, for reading
+  Terminal: (query, host) => `# Plain text, one line per event
 curl -N "${host}/v1/tail${with5(query)}"
 
-# Everything we know, for programs
+# Full JSON, as server-sent events
 curl -N "${host}/v1/sse${with5(query)}"`,
   Python: (query, host) => `import json, time
 from websockets.sync.client import connect  # pip install websockets
@@ -75,13 +75,13 @@ function Console({ query }) {
     const at = new Date().toISOString().slice(11, 19)
     setLines((old) => [{ key: `${at}-${Math.random()}`, at, message }, ...old].slice(0, 40))
   }, [paused])
-  // Start a little in the past, so there is something to see at once.
+  // Start with the last five so the list isn't empty.
   const state = useFeed(with5(query), onMessage)
 
   return (
     <div className="console">
       <div className="console-bar">
-        <span className="code">{feedAddress(query)}</span>
+        <code>{feedAddress(query)}</code>
         <button type="button" className="quiet" onClick={() => setPaused(!paused)}>{paused ? 'Resume' : 'Pause'}</button>
       </div>
       <ol tabIndex={0} aria-label="Messages, newest first">
@@ -94,13 +94,13 @@ function Console({ query }) {
                 <pre tabIndex={0}><code>{JSON.stringify(message, null, 2)}</code></pre>
               </details>
             ) : (
-              <span className="code">{JSON.stringify(message)}</span>
+              <code>{JSON.stringify(message)}</code>
             )}
           </li>
         ))}
       </ol>
       <p className="console-state" role="status">
-        {{ connecting: 'Connecting.', down: 'Disconnected. Trying again.', open: paused ? 'Paused. Still connected.' : 'Connected. A heartbeat every 15 seconds tells quiet from broken.' }[state]}
+        {{ connecting: 'Connecting', down: 'Disconnected, retrying', open: paused ? 'Paused' : 'Connected' }[state]}
       </p>
     </div>
   )
@@ -128,43 +128,43 @@ function KeyForm() {
 
   if (state.key) {
     return (
-      <div className="card" role="status">
-        <h3>Save this now</h3>
-        <p>We keep only a fingerprint of it, so we can't show it again.</p>
+      <div className="key-made" role="status">
+        <h3>Your new key</h3>
+        <p>Copy it now. Only a hash is stored, so it can't be shown again.</p>
         <Code label="Your API key">{state.key}</Code>
-        <p>Send it as a header: <span className="code">Authorization: Bearer idk_…</span></p>
-        <p>To cancel it later:</p>
+        <p>Send it as a header: <code>Authorization: Bearer idk_…</code></p>
+        <p>To revoke it:</p>
         <Code label="Command to revoke the key">{`curl -X DELETE -H "Authorization: Bearer $KEY" ${location.origin}/v1/keys/current`}</Code>
       </div>
     )
   }
 
   return (
-    <form className="card key-form" onSubmit={create}>
-      <label htmlFor={id}>What is it for?</label>
+    <form className="key-form" onSubmit={create}>
+      <label htmlFor={id}>Key name</label>
       <input id={id} value={label} onChange={(event) => setLabel(event.target.value)} required maxLength={60} placeholder="Office alert bot" aria-describedby={`${id}-help`} />
-      <p id={`${id}-help`}>A name for you to recognise it by. No email, no password.</p>
-      <button type="submit" disabled={state.busy}>{state.busy ? 'Creating the key' : 'Create a key'}</button>
+      <p id={`${id}-help`}>Only used to tell your keys apart. You don't need an email address.</p>
+      <button type="submit" disabled={state.busy}>{state.busy ? 'Creating' : 'Create key'}</button>
       {state.error && <p className="problem" role="alert">{state.error}</p>}
     </form>
   )
 }
 
 const FIELDS = [
-  ['id', 'Stays the same for the life of the event.'],
+  ['id', 'Same for every message about this event.'],
   ['kind', 'visibility_loss, origin_change or flapping.'],
-  ['severity', 'low, medium or high. How much of the network is affected, or how wrong the origin looks.'],
-  ['status', 'open or closed. When closed, outcome says how: restored, reverted, not_restored, settled or interrupted.'],
-  ['network', 'asn, name and country of whoever normally owns the route.'],
-  ['new_origin', 'Origin changes only: who announces it now. rpki says whether they may.'],
-  ['prefixes', 'Up to 50 of them. prefix_count is the real number.'],
-  ['now', 'Where each listed prefix stands this minute, and the broader route that still covers it, if there is one.'],
-  ['peers', 'The most vantage points that agreed. peers_usual is how many normally carry the route.'],
-  ['summary', 'One plain sentence. Safe to paste into a chat.'],
+  ['severity', 'low, medium or high. Depends on the share of the network affected, or on the RPKI result.'],
+  ['status', 'open or closed. outcome is set when it closes: restored, reverted, not_restored, settled or interrupted.'],
+  ['network', 'asn, name and country of the network that normally announces the route.'],
+  ['new_origin', 'Origin changes only: the network announcing it now. The RPKI result is in rpki.'],
+  ['prefixes', 'The first 50. prefix_count has the total.'],
+  ['now', 'Current state of each listed prefix, and the less specific route covering it, if any.'],
+  ['peers', 'The most peers that saw it at once. peers_usual is how many normally carry the route.'],
+  ['summary', 'The event in one sentence.'],
 ]
 
 export function Feed() {
-  useTitle('Get the feed')
+  useTitle('Event feed')
   const id = useId()
   const [form, setForm] = useState(EMPTY)
   const [language, setLanguage] = useState('Terminal')
@@ -183,18 +183,18 @@ export function Feed() {
 
   return (
     <div className="page">
-      <div className="head">
-        <h1>You could read all of BGP yourself. Or you could read this.</h1>
-        <p className="lead">
-          The raw feed is thousands of messages a second, and most of them mean nothing. This one is a few a minute: grouped, checked against RPKI, with names attached. It works right now, without a key.
+      <div className="band">
+        <h1>Event feed</h1>
+        <p>
+          Subscribe over a websocket, server-sent events or plain text. RIS Live sends thousands of messages a second. This feed sends a few a minute, grouped by network and checked against RPKI. You don't need a key.
         </p>
       </div>
 
       <div className="bench">
         <form className="filter-form" onSubmit={(event) => event.preventDefault()}>
-          <h2>Only send me</h2>
+          <h2>Filter</h2>
           <fieldset>
-            <legend>Kinds</legend>
+            <legend>Kind</legend>
             {Object.entries(KINDS).map(([kind, { name }]) => (
               <label key={kind} className="check">
                 <input type="checkbox" checked={form.kinds.includes(kind)} onChange={(event) => setForm({ ...form, kinds: event.target.checked ? [...form.kinds, kind] : form.kinds.filter((k) => k !== kind) })} />
@@ -202,23 +202,23 @@ export function Feed() {
               </label>
             ))}
           </fieldset>
-          {text('asns', 'Networks', '13335, 7922')}
-          {text('prefixes', 'Address space', '1.1.1.0/24')}
+          {text('asns', 'AS numbers', '13335, 7922')}
+          {text('prefixes', 'Prefixes', '1.1.1.0/24')}
           {text('countries', 'Countries', 'US, DE')}
           <div>
-            <label htmlFor={`${id}-severity`}>At least</label>
+            <label htmlFor={`${id}-severity`}>Minimum severity</label>
             <select id={`${id}-severity`} value={form.min_severity} onChange={set('min_severity')}>
               <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
             </select>
           </div>
-          {query && <button type="button" className="quiet" onClick={() => setForm(EMPTY)}>Clear the filter</button>}
+          {query && <button type="button" className="quiet" onClick={() => setForm(EMPTY)}>Clear</button>}
         </form>
         <Console key={query} query={query} />
       </div>
 
       <section>
         <div className="log-head">
-          <h2>The same thing in your code</h2>
+          <h2>Example</h2>
           <fieldset className="switch">
             <legend className="sr">Language</legend>
             {Object.keys(SNIPPETS).map((name) => (
@@ -232,19 +232,19 @@ export function Feed() {
       <div className="split">
         <div>
           <section>
-            <h2>If you get cut off</h2>
-            <p>Every event carries a <span className="code">seq</span>. Reconnect with <span className="code">after=</span> and the last one you handled, and we replay what you missed, up to seven days back. For a first connection, <span className="code">last=5</span> starts with the five newest messages. If you were away longer, the first message is a <span className="code">gap</span>, so you never miss something without knowing.</p>
-            <p>An event is sent when it opens, each time it changes, and once when it closes. Match them on <span className="code">id</span>.</p>
+            <h2>Reconnecting</h2>
+            <p>Each message has a <code>seq</code>. Reconnect with <code>after=</code> and the last one you handled to get everything since, up to seven days back. If you were gone longer than that, the first message is a <code>gap</code>. Use <code>last=5</code> on a first connection to start with the five newest messages.</p>
+            <p>An event is sent when it opens, whenever it changes and when it closes, always with the same <code>id</code>.</p>
           </section>
           <section>
-            <h2>What an event looks like</h2>
+            <h2>Event fields</h2>
             <dl className="fields">{FIELDS.map(([name, meaning]) => <div key={name}><dt className="code">{name}</dt><dd>{meaning}</dd></div>)}</dl>
-            <p>Older events, networks and prefixes come from the same place over plain HTTP: <a href="/openapi.json">the API description</a> lists everything.</p>
+            <p>Past events, networks and prefixes are available over HTTP. See the <a href="/openapi.json">OpenAPI description</a>.</p>
           </section>
         </div>
         <aside>
           <section>
-            <h2>Need more room?</h2>
+            <h2>Limits and keys</h2>
             <table>
               <thead><tr><td /><th scope="col">No key</th><th scope="col">With a key</th></tr></thead>
               <tbody>
@@ -252,7 +252,6 @@ export function Feed() {
                 <tr><th scope="row">Open streams</th><td>10</td><td>20</td></tr>
               </tbody>
             </table>
-            <p>Either way you get every event.</p>
             <KeyForm />
           </section>
         </aside>

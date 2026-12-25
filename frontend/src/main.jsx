@@ -1,5 +1,4 @@
-import '@fontsource-variable/commissioner/wght.css'
-import '@fontsource-variable/martian-mono/wdth.css'
+import '@fontsource-variable/archivo/wdth.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, RouterProvider } from 'react-router-dom'

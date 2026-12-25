@@ -109,8 +109,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         title="Interdomain",
         version="1.0.0",
         description=(
-            "BGP events detected from the RIPE NCC's RIS Live feed. Everything describes what "
-            "route collectors saw, not why it happened. Works without a key; a key raises the limits."
+            "BGP events detected from the RIPE NCC's RIS Live feed. "
+            "No key is needed. A key raises the limits."
         ),
         lifespan=lifespan,
         docs_url=None,
@@ -144,7 +144,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
 
     def unavailable(_request, _exc):
         return JSONResponse(
-            {"detail": "The database is not answering. Try again shortly."},
+            {"detail": "Database unavailable. Try again shortly."},
             status_code=503,
             headers={"Retry-After": "5"},
         )
@@ -154,7 +154,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
 
     @app.exception_handler(psycopg.DataError)
     async def unreadable(_request, _exc):
-        return JSONResponse({"detail": "The database could not read that value."}, status_code=422)
+        return JSONResponse({"detail": "Invalid value."}, status_code=422)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_request, exc: RequestValidationError):
@@ -169,7 +169,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
 
 
 # ---------------------------------------------------------------------------
-# Who is asking, and how much may they ask
+# Client identity and rate limits
 # ---------------------------------------------------------------------------
 
 
@@ -198,7 +198,7 @@ def identify(app: FastAPI, authorization: str | None, address: str) -> ApiKey | 
 
     if key is None:
         _throttle(app, f"badkey:{client_bucket(address)}", 10 / 60, 10)
-        raise HTTPException(401, "That key is not valid.", {"WWW-Authenticate": "Bearer"})
+        raise HTTPException(401, "Invalid key.", {"WWW-Authenticate": "Bearer"})
 
     return key
 
@@ -243,7 +243,7 @@ def _parse_cursor(value: str | None) -> tuple[datetime, str] | None:
 
         return moment, event_id
     except (ValueError, binascii.Error):
-        raise HTTPException(422, "That cursor is not one of ours.") from None
+        raise HTTPException(422, "Invalid cursor.") from None
 
 
 def _parse_prefix(value: str) -> str:
@@ -276,13 +276,13 @@ def tail_line(message: dict, _text: str) -> str | None:
     kind = message["type"]
 
     if kind == "hello":
-        return "Listening. o lost visibility, * new origin, ~ flapping. Times are UTC.\n"
+        return "Connected. o visibility loss, * origin change, ~ flapping. Times are UTC.\n"
 
     if kind == "gap":
         return f"-- {message['detail']}\n"
 
     if kind == "heartbeat":
-        return ""  # nothing to see, but it finds out whether anyone is there
+        return ""  # writes nothing, but detects a closed connection
 
     if kind != "event" or message["change"] == "updated":
         return None
@@ -290,7 +290,7 @@ def tail_line(message: dict, _text: str) -> str | None:
     event = message["event"]
 
     if event["outcome"] == "interrupted":
-        return None  # we stopped watching; nothing happened
+        return None  # the detector stopped following it; the network didn't change
 
     return f"{event['updated_at'][11:16]} {SIGNS[event['kind']]} {event['summary']}\n"
 
@@ -325,7 +325,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.get("/v1/status")
     def status(_caller: Caller):
-        """How fresh the feed is, and what the last hour looked like."""
+        """Feed delay and totals for the last hour."""
         return cached("status", 2, lambda conn: queries.status(conn, app.state.hub.healthy))
 
     @app.get("/v1/activity")
@@ -385,7 +385,7 @@ def _routes(app: FastAPI) -> None:
         found = cached(f"event:{event_id}", 2, lambda conn: queries.event(conn, event_id))
 
         if found is None:
-            raise HTTPException(404, "No event with that id. Events are kept for 30 days.")
+            raise HTTPException(404, "No event with that id. Events are deleted after 30 days.")
 
         return found
 
@@ -415,7 +415,7 @@ def _routes(app: FastAPI) -> None:
         )
 
         if found is None:
-            raise HTTPException(404, "We don't know an AS with that number.")
+            raise HTTPException(404, "AS number not found.")
 
         return found
 
@@ -439,7 +439,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.get("/v1/me/network")
     def my_network(request: Request, _caller: Caller):
-        """The network your request came from. Looked up, not stored."""
+        """The network your request came from. The address isn't stored."""
         address = _address(request)
 
         try:
@@ -459,7 +459,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.post("/v1/keys", status_code=201)
     def create_key(request: Request, response: Response, body: NewKey, _caller: Caller):
-        """Create a key. The full key is in this answer and nowhere else."""
+        """Create a key. The key is only returned once."""
         origin = request.headers.get("origin")
 
         if origin and origin not in settings.site_origins:
@@ -493,7 +493,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.delete("/v1/keys/current", status_code=204)
     async def revoke_key(key: Annotated[ApiKey, Depends(need_key)]):
-        """Revoke the key this request is signed with, and hang up its streams."""
+        """Revoke the key this request is signed with, and close its streams."""
         await asyncio.to_thread(app.state.keys.revoke, key)
         app.state.hub.drop_key(key.id)
 
@@ -561,7 +561,7 @@ def _routes(app: FastAPI) -> None:
                         {
                             "type": "gap",
                             "oldest_seq": oldest,
-                            "detail": "You were away longer than the log reaches. /v1/events has the rest.",
+                            "detail": "Some messages are older than the log. Use /v1/events to get them.",
                         }
                     )
 
@@ -581,7 +581,7 @@ def _routes(app: FastAPI) -> None:
 
             while client.verdict is None:
                 if time.monotonic() > deadline:
-                    client.drop(1000, "Six hours is the limit for one connection. Reconnect to carry on.")
+                    client.drop(1000, "Connections are closed after six hours. Reconnect with after=<last seq>.")
                     break
 
                 try:
@@ -604,7 +604,7 @@ def _routes(app: FastAPI) -> None:
             hub.clients.discard(client)
 
     def admit(key: ApiKey | None, address: str) -> bool:
-        """Take a slot, or say no. Every yes needs one leave()."""
+        """Reserve a stream slot. Returns false when full; pair each success with leave()."""
         slots: ConnectionLimiter = app.state.streams
 
         if key:
@@ -679,8 +679,8 @@ def _routes(app: FastAPI) -> None:
 
     @app.get("/v1/tail")
     async def tail(request: Request, key: Caller):
-        """The same feed for people: one sentence a line, to leave open in a
-        terminal. Beginnings and ends only."""
+        """The feed as plain text, one line per event. Only opened and closed
+        events are included."""
         return follow(request, key, tail_line, "text/plain; charset=utf-8")
 
     @app.websocket("/v1/stream")
@@ -695,7 +695,7 @@ def _routes(app: FastAPI) -> None:
         origin = websocket.headers.get("origin")
 
         if origin and origin not in settings.site_origins:
-            return await refuse(4403, "Open this from your server, not from another website.")
+            return await refuse(4403, "Connections from other websites are not allowed. Connect from a server instead.")
 
         address = _address(websocket)
 
@@ -710,7 +710,7 @@ def _routes(app: FastAPI) -> None:
         except ValueError:
             return await refuse(4400, "after and last must be numbers.")
         except (PoolTimeout, psycopg.Error):
-            return await refuse(1013, "The database is not answering. Try again shortly.")
+            return await refuse(1013, "Database unavailable. Try again shortly.")
 
         if not admit(key, address):
             return await refuse(4429, "Too many open streams.")

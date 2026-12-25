@@ -11,36 +11,35 @@ export function PrefixPage() {
   const { data: status } = useOutletContext()
   useTitle(prefix)
   if (error && !data) return <div className="page"><Problem error={error} retry={reload} /></div>
-  if (!data) return <div className="page"><Loading what="Looking it up" /></div>
+  if (!data) return <div className="page"><Loading what="Loading prefix" /></div>
   const [best] = data.routes
   const rivals = data.routes.filter((route) => route.prefix === best?.prefix)
 
   return (
     <div className="page">
-      <div className="head">
-        <h1 className="code">{prefix}</h1>
-        <p className="lead">
-          {!best ? "Nobody was announcing this in RIPE's last snapshot. It may be unused, private, or newer than eight hours." : rivals.length > 1 ? (
-            <>{count(rivals.length)} networks announce <span className="code">{best.prefix}</span>. That is often on purpose.</>
+      <div className="band">
+        <h1>{prefix}</h1>
+        <p>
+          {!best ? "Not announced in RIPE's latest snapshot, which can be up to eight hours old." : rivals.length > 1 ? (
+            <>{count(rivals.length)} networks announce {best.prefix}. This is often intentional.</>
           ) : (
-            <><NetworkLink network={best.network} /> announces it{best.prefix === data.prefix ? '' : <> as part of <span className="code">{best.prefix}</span></>}, and {count(best.peers_usual)} vantage points agree.</>
+            <><NetworkLink network={best.network} /> announces it{best.prefix === data.prefix ? '' : ` as part of ${best.prefix}`}, seen by {count(best.peers_usual)} RIS peers.</>
           )}
         </p>
       </div>
       <div className="split">
         <section>
-          <h2>Events that touched it</h2>
-          <EventLog events={data.events} empty={<p>None recorded {since(status?.recording_since)}.</p>} />
+          <h2>Events</h2>
+          <EventLog events={data.events} empty={<p>No events recorded {since(status?.recording_since)}.</p>} />
         </section>
         <aside>
-          <section className="card">
-            <h2>Get told when it breaks</h2>
-            <p>Events that touch this address space, and nothing else.</p>
+          <section>
+            <h2>Follow this prefix</h2>
             <Code label="Command to follow this prefix">{`curl -N "${location.origin}/v1/tail?prefix=${data.prefix}&last=5"`}</Code>
           </section>
           {data.routes.length > 0 && (
-            <section className="card">
-              <h2>Routes that cover it</h2>
+            <section>
+              <h2>Routes</h2>
               <ul className="plain">
                 {data.routes.map((route) => (
                   <li key={`${route.prefix} ${route.network.asn}`}>

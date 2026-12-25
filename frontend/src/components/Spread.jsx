@@ -4,18 +4,17 @@ import { bulk, labels, layOut } from '../spread.js'
 import { LAND, WORLD } from '../world.js'
 
 const PLAY_SECONDS = 6
-const VERB = { visibility_loss: 'lost it', origin_change: 'heard it' }
+const VERB = { visibility_loss: 'withdrew it', origin_change: 'saw it' }
 
 const clock = (seconds) => (seconds < 60 ? `${seconds.toFixed(1)} s` : `${Math.floor(seconds / 60)} min ${String(Math.floor(seconds % 60)).padStart(2, '0')} s`)
 
-/** The event as the world saw it: each dot is a vantage point, turning at the
- *  moment it really reported. Plays once, then belongs to the reader. */
+/** Map replay. Each dot is a peer and changes at the time it reported. Plays once when scrolled into view. */
 export function Spread({ kind, spread, usual }) {
   const blobs = useMemo(() => layOut(spread), [spread])
   const times = useMemo(() => blobs.flatMap((blob) => blob.times).sort((a, b) => a - b), [blobs])
   const end = Math.max(times.at(-1) ?? 0, 0.1)
-  // Most of it is over in seconds and stragglers take minutes, so time runs
-  // evenly through the bulk and faster through the tail.
+  // 90% usually report within seconds and the rest take minutes, so the last
+  // fifth of the slider covers the slow ones at a higher speed.
   const knee = Math.max(bulk(times), 0.1)
   const toTime = useCallback((p) => (p <= 0.8 ? (p / 0.8) * knee : knee + ((p - 0.8) / 0.2) * (end - knee)), [knee, end])
   const box = useRef(null)
@@ -61,11 +60,11 @@ export function Spread({ kind, spread, usual }) {
 
   return (
     <figure className="spread" data-kind={kind} ref={box}>
-      <svg viewBox={`0 0 ${WORLD.width} ${WORLD.height}`} role="img" aria-label={`Map of ${count(times.length)} vantage points in ${blobs.length} cities. All of them reported within ${clock(end)}.`}>
+      <svg viewBox={`0 0 ${WORLD.width} ${WORLD.height}`} role="img" aria-label={`Map of ${count(times.length)} peers in ${blobs.length} cities. All of them reported within ${clock(end)}.`}>
         <path className="land" d={LAND} />
         {blobs.map((blob) => (
           <g key={blob.city}>
-            <title>{`${blob.city}: ${blob.times.length} vantage points`}</title>
+            <title>{`${blob.city}: ${blob.times.length} peers`}</title>
             {Math.hypot(blob.x - blob.home.x, blob.y - blob.home.y) > blob.r && <line x1={blob.home.x} y1={blob.home.y} x2={blob.x} y2={blob.y} />}
             {blob.dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r={3.1} data-done={dot.at <= now || undefined} />)}
           </g>
@@ -73,7 +72,7 @@ export function Spread({ kind, spread, usual }) {
         {labels(blobs, small ? 21 : 11).map((label) => <text key={label.city} x={label.x} y={label.y}>{label.city}</text>)}
       </svg>
       <div className="spread-bar">
-        <button type="button" onClick={() => (playing ? setPlaying(false) : position >= 1 ? play() : setPlaying(true))}>{playing ? 'Pause' : position >= 1 ? 'Play it back' : 'Continue'}</button>
+        <button type="button" onClick={() => (playing ? setPlaying(false) : position >= 1 ? play() : setPlaying(true))}>{playing ? 'Pause' : position >= 1 ? 'Replay' : 'Continue'}</button>
         <input
           type="range" min="0" max="1000" value={Math.round(position * 1000)}
           onChange={(event) => {
@@ -86,8 +85,8 @@ export function Spread({ kind, spread, usual }) {
         <p><strong>{count(done)}</strong> {VERB[kind]} <span>after {clock(now)}</span></p>
       </div>
       <figcaption>
-        <span className="code">{spread.prefix}</span>, as RIPE's vantage points saw it. Each dot is a router, drawn at the city it reports to, in the order and at the time it reported.
-        {kind === 'visibility_loss' && usual > times.length && ` Another ${count(usual - times.length)} normally carry it and said nothing, which can mean they still do.`}
+        Each dot is a router peering with the RIPE collector in that city. It changes colour at the time it {kind === 'visibility_loss' ? 'withdrew' : 'first saw the new origin for'} {spread.prefix}.
+        {kind === 'visibility_loss' && usual > times.length && ` ${count(usual - times.length)} more normally carry the prefix but sent no withdrawal.`}
       </figcaption>
     </figure>
   )

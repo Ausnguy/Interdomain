@@ -4,7 +4,7 @@ const GAP = 8.1
 const TURN = Math.PI * (3 - Math.sqrt(5))
 
 /**
- * Lay an event's vantage points out on the map: one blob of dots per city,
+ * Lay an event's peers out on the map: one blob of dots per city,
  * pushed apart where cities are closer than their blobs are wide. Dots fill
  * from the middle in the order they reported.
  */
@@ -33,7 +33,7 @@ export function layOut(spread) {
     }
   }
 
-  // The pull home may have reopened small overlaps. Settle them for good.
+  // Moving blobs towards home can reopen small overlaps, so separate once more.
   for (let round = 0; round < 60; round++) {
     for (let i = 0; i < blobs.length; i++) {
       for (let j = i + 1; j < blobs.length; j++) separate(blobs[i], blobs[j])
@@ -56,7 +56,7 @@ function separate(a, b) {
   const distance = Math.hypot(dx, dy)
   const overlap = a.r + b.r + 3 - distance
   if (overlap <= 0) return
-  // The smaller blob gives way more.
+  // Move the smaller blob further.
   const share = b.r ** 2 / (a.r ** 2 + b.r ** 2)
   a.x -= (dx / distance) * overlap * share
   a.y -= (dy / distance) * overlap * share
@@ -64,8 +64,7 @@ function separate(a, b) {
   b.y += (dy / distance) * overlap * (1 - share)
 }
 
-/** Names for the blobs that have room for one, the biggest first. The rest
- *  keep theirs as a tooltip. */
+/** City names that fit without overlapping, largest blobs first. */
 export function labels(blobs, size) {
   const placed = []
   for (const blob of [...blobs].sort((a, b) => b.times.length - a.times.length)) {
@@ -79,7 +78,7 @@ export function labels(blobs, size) {
   return placed
 }
 
-/** When the last few stragglers are ignored, how long did it take? */
+/** Time by which `share` of the peers had reported. */
 export function bulk(times, share = 0.9) {
   const sorted = [...times].sort((a, b) => a - b)
   return sorted[Math.max(0, Math.ceil(sorted.length * share) - 1)] ?? 0

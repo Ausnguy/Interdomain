@@ -1,125 +1,99 @@
-# The decisions, and how to explain them
+# Design decisions
 
-Each one: what the idea is, why it is here, what it costs, and a sentence for
-when somebody asks.
+Notes on why Interdomain is built the way it is, and what each choice costs.
 
-## 1. Events instead of counts
+## Events instead of counts
 
-**The idea.** The first version counted withdrawals per collector. A count says
-something is noisy; it can't say what broke or for whom. Now the unit is an
-*event*: one network, a start, an end, evidence.
+The first version showed withdrawals per collector. That told you a collector
+was busy, but not which network had a problem. The unit is now an event: one
+network, a start time, an end time and the peers that saw it. The cost is state.
+Something has to remember what was normal in order to notice a change.
 
-**The cost.** An event needs state: something has to remember what was normal.
+## The baseline comes from RIPE
 
-**Say it:** "I was showing metrics where users needed answers, so I moved from
-aggregating the stream to detecting events in it."
+To detect that a route is missing, you have to know it existed. I could have
+learned that by watching for days or by loading full table dumps. RIPE also
+publishes the RIS whois dump, a 7 MB summary rebuilt every eight hours with every
+prefix, its origin AS and how many peers carry it. That gives the "376" in
+"350 of 376 peers" right after startup.
 
-## 2. A baseline from outside, not learned
+The dump can be up to eight hours old, so anything that changed since then looks
+new when the detector starts. That's why it stays quiet for the first 15 minutes.
 
-**The idea.** To know a route is *missing* you must know it was *there*. You can
-learn that by watching for days, or load a full table dump. RIPE publishes a
-third thing: a small summary, rebuilt every eight hours, of every prefix, who announces it and how many
-of their peers carry it. It is 7 MB, and it is the denominator in "350 of 376".
+## Store only withdrawn state
 
-**The cost.** It can be eight hours old, so anything that changed since then
-looks new after a start. That is what the 15 quiet minutes are for.
+The full picture is about 1.5 million prefixes times 350 peers. The detector only
+stores which peers have withdrawn a prefix. Healthy routes take no memory beyond
+the baseline, and the whole process fits in about 1.3 GB.
 
-**Say it:** "The cold-start problem went away when I found reference data that
-already had the answer, instead of building state for a week."
+The downside is that a silent peer could be fine or gone. When a peer's session
+drops, the detector stops counting that peer for any prefix.
 
-## 3. Keep only what is broken
+## The detector does no I/O
 
-**The idea.** The full picture is about 1.5 million prefixes times 350 peers.
-The detector stores just the peers that have *withdrawn* a prefix. Healthy routes
-cost nothing, so memory follows the damage.
+`detector.py` takes messages in and returns events. It reads the time from the
+messages instead of the system clock. The same code runs on the live stream, on a
+recording at about 20 times real speed, and in unit tests that build a fake outage
+in a few lines.
 
-**The cost.** Silence is ambiguous: a peer that says nothing may be fine or may
-be gone. So a lost session removes a peer's vote rather than counting for or
-against.
+## Prefer missing an event to inventing one
 
-**Say it:** "I store the exceptions, not the state of the world. That is the
-difference between 1.3 GB and something that needs a cluster."
+Many of the detector's rules exist because something looked like an outage and
+wasn't: our own connection dropping, one router with a wrong clock, a less
+specific route still covering the space, RIPE's test beacons. In those cases it
+reports nothing, or closes the event as interrupted. People stop reading alerts
+that are often wrong.
 
-## 4. A pure detector
+One bug showed why the reference data has to be fresh. The site marked a route
+RPKI invalid while RIPE's own tool said it was valid. Our RPKI copy was an hour
+old, and the owner had updated the record just before moving the prefix. RPKI data
+is now renewed every ten minutes, within two when an origin looks invalid, and
+open events are checked again each time.
 
-**The idea.** `detector.py` does no input or output and takes its clock from the
-messages. The same code runs live, over a recording at about 20 times real speed, and
-in tests that build a fake outage in a few lines.
+## Sequence numbers on the feed
 
-**Say it:** "Time is an input. That made a streaming algorithm testable like a
-function."
+Each change to an event is a row in `event_log` with an increasing `seq`. A client
+that disconnects comes back with the last number it handled. The API adds the
+client to the live feed first, then sends the backlog and skips duplicates, so
+nothing is lost in between. It works like a consumer offset in Kafka.
 
-## 5. Being wrong in the safe direction
+This is only safe with one writer at a time, so the writer takes an advisory lock.
+Delivery is at least once, which means clients should expect the odd duplicate.
 
-Most of the detector's rules exist because something looked like an outage and
-wasn't: our own connection dropping, one router's clock being wrong, a broader
-route still covering the space, RIPE's test beacons. In each case it prefers to
-say nothing, or "we lost track", over inventing an outage.
+## Kafka offsets are stored with the data
 
-**Say it:** "For an alerting system, precision buys trust. I would rather miss
-one than make people ignore the next."
+The consumer writes its Kafka offset to Postgres in the same transaction as the
+rows. After a crash, either both were saved or neither was. There was one gap
+left: a commit can succeed while the reply gets lost, and the retry would then
+count the batch twice. The consumer now recognises a batch it already wrote.
 
-The best example came from checking one alert by hand. The site said RPKI forbade
-a route. RIPE said RPKI allowed it. Both were right, an hour apart: the owner had
-updated the record and then moved the prefix. The fix was not a threshold but
-freshness, plus judging open events again when new data arrives.
+## One database listener for all clients
 
-## 6. A log with sequence numbers
+One thread holds one Postgres `LISTEN` connection and passes messages to every
+client. Each client has a small queue. If it fills up, that client is disconnected
+with a close code and can resume from its last `seq`. Unlimited buffering would
+let one slow client use up the server's memory.
 
-**The idea.** Every change to an event is a row in `event_log` with an increasing
-number. A client that drops off reconnects with the last number it saw. The API
-adds the client to the live feed *before* reading the backlog and skips what it
-has already sent, so nothing falls between the two.
+## Four connections to RIS Live
 
-**What it is.** A small version of what Kafka does with offsets.
+A single connection fell minutes behind, because one TCP stream over that distance
+couldn't keep up. Splitting the collectors over four connections fixed the delay.
+My first attempt used threads, which used three times the CPU because of Python's
+global interpreter lock, so each connection now has its own process.
 
-**The cost.** Order is only safe with one writer at a time, hence the advisory
-lock. Delivery is at least once: a client may see something twice, never miss it.
+## Limited database access for the API
 
-**Say it:** "Resumable delivery is just an ordered log plus a cursor the client
-owns."
+The public API has its own database login. It can read the tables it needs and add
+or revoke API keys. If someone took over the API, they still couldn't change
+events. Keys are stored as SHA-256 hashes. A slow password hash isn't needed,
+because the keys are 256 random bits and can't be guessed.
 
-## 7. Offsets in the same transaction as the data
+## Left out
 
-The consumer saves its Kafka position in Postgres together with the rows. If it
-crashes, both happened or neither did. One gap was left: a commit that succeeds
-while the reply gets lost, followed by a retry. It now recognises its own batch.
-
-**Say it:** "Exactly-once processing here is at-least-once delivery plus an
-idempotent write."
-
-## 8. One listener, many clients
-
-One thread holds one `LISTEN` connection. Each client has a small queue. A client
-that can't keep up is disconnected with a code that says so. Buffering for it
-instead would let the slowest reader use up everybody's memory.
-
-**Say it:** "Backpressure is a decision about who suffers. I chose the slow
-client, and gave it a way to catch up."
-
-## 9. Four connections to RIS Live
-
-One connection fell minutes behind: a single TCP stream over a long distance has
-a ceiling. Splitting by collector fixed the delay. Threads then burned three times
-the CPU waiting on Python's global lock, so each connection is a process.
-
-**Say it:** "I measured first. The bottleneck was the network path, then the
-GIL, and they needed different fixes."
-
-## 10. Least privilege
-
-The public API has its own database login, which can read a few tables and add an
-API key. If the API were taken over, it still couldn't change an event. Keys are
-stored as hashes. A plain SHA-256 is right here, because the keys are 256 random
-bits; slow hashes are for passwords people make up.
-
-**Say it:** "I assumed the API gets compromised, and asked what that person could
-do next."
-
-## 11. What was left out, on purpose
-
-- **Calling anything a hijack.** Routes don't show intent.
-- **Route-leak detection.** It needs to know who pays whom. Small errors in that
-  data cause false alarms.
-- **Accounts.** A key needs no email, so there is no personal data to lose.
-- **Redis.** One API process doesn't need it. `limits.py` is where it would go.
+- Hijack labels. Routing data doesn't show intent.
+- Route leak detection. It depends on knowing which networks pay which, and
+  mistakes in that data cause false alarms.
+- User accounts. A key doesn't need an email address, so there's no personal data
+  to protect.
+- Redis. There is one API process, so in-memory limits are enough. If that
+  changes, `limits.py` is the file to replace.

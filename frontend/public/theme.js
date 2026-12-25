@@ -1,4 +1,4 @@
-// Runs before the page paints, so a saved theme never flashes the other one.
+// Runs before the page paints, to avoid a flash of the wrong theme.
 try {
   const saved = localStorage.getItem('theme')
   if (saved === 'day' || saved === 'night') document.documentElement.dataset.theme = saved

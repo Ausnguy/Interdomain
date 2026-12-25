@@ -11,12 +11,11 @@ from PIL import Image, ImageDraw, ImageFont
 
 ASSETS = Path(__file__).parent / "assets"
 WIDTH, HEIGHT = 1200, 630
-GROUND, LAND, INK, MUTED = "#0f1e27", "#1c323e", "#e6edf0", "#a3b5be"
-SAND = "#4fa9b3"
-ACCENT = {"visibility_loss": "#ff7a4d", "origin_change": "#c3a5f5", "flapping": "#eeb65c"}
+GROUND, LAND, INK = "#ffcf1a", "#efb700", "#1a1a1a"
+ACCENT = {"visibility_loss": "#c8200d", "origin_change": "#3a35c9", "flapping": "#00694d"}
 GAP = 8.1
 TURN = math.pi * (3 - math.sqrt(5))
-KINDS = {"visibility_loss": "Lost visibility", "origin_change": "New origin", "flapping": "Flapping"}
+KINDS = {"visibility_loss": "Visibility loss", "origin_change": "Origin change", "flapping": "Flapping"}
 
 
 @lru_cache(maxsize=1)
@@ -25,9 +24,9 @@ def _world() -> dict:
 
 
 @lru_cache(maxsize=16)
-def _font(size: int, weight: int) -> ImageFont.FreeTypeFont:
-    font = ImageFont.truetype(str(ASSETS / "commissioner.woff2"), size)
-    font.set_variation_by_axes([weight])
+def _font(size: int, weight: int, width: int = 100) -> ImageFont.FreeTypeFont:
+    font = ImageFont.truetype(str(ASSETS / "archivo.woff2"), size)
+    font.set_variation_by_axes([weight, width])
     return font
 
 
@@ -45,7 +44,7 @@ def _separate(a: list, b: list) -> None:
 
 
 def dots(collectors: dict[str, list[float]]) -> list[tuple[float, float]]:
-    """The same layout the site draws (frontend/src/spread.js)."""
+    """Same layout as frontend/src/spread.js."""
     world = _world()
     counts: dict[str, int] = {}
 
@@ -100,8 +99,8 @@ def picture(event: dict) -> bytes:
     draw = ImageDraw.Draw(image)
     world = _world()
     accent = ACCENT[event["kind"]]
-    zoom = 0.96 * scale
-    left, top = 120 * scale, 172 * scale
+    zoom = 0.9 * scale
+    left, top = 150 * scale, 200 * scale
 
     def place(x: float, y: float) -> tuple[float, float]:
         return left + x * zoom, top + y * zoom
@@ -112,27 +111,27 @@ def picture(event: dict) -> bytes:
     for x, y in dots((event.get("spread") or {}).get("collectors", {})):
         cx, cy = place(x, y)
         r = 3.2 * zoom
-        fill = GROUND if event["kind"] == "visibility_loss" else accent
-        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill, outline=accent, width=round(1.5 * zoom))
+        fill = "#ffffff" if event["kind"] == "visibility_loss" else accent
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill, outline=accent, width=round(1.7 * zoom))
 
     image = image.resize((WIDTH, HEIGHT), Image.LANCZOS)
-    # A calm band behind the words.
+    # Keep the map clear of the title.
     shade = Image.new("L", (1, HEIGHT))
     shade.putdata([max(0, min(255, round(255 * (1 - (y - 130) / 40)))) for y in range(HEIGHT)])
     image.paste(GROUND, (0, 0), shade.resize((WIDTH, HEIGHT)))
     draw = ImageDraw.Draw(image)
 
-    size = 58 if len(event["summary"]) < 62 else 46
-    title = _font(size, 660)
+    size = 54 if len(event["summary"]) < 62 else 42
+    title = _font(size, 800, 118)
 
     for n, line in enumerate(_wrap(event["summary"], title, WIDTH - 120, 3)):
         draw.text((60, 44 + n * size * 1.16), line, font=title, fill=INK)
 
-    small = _font(27, 480)
+    small = _font(27, 550)
     when = event["started_at"][:16].replace("T", " ") + " UTC"
     draw.text((60, HEIGHT - 62), f"{KINDS[event['kind']]}, {when}", font=small, fill=accent)
-    draw.text((WIDTH - 60, HEIGHT - 62), f"Seen by {event['peers']} vantage points", font=small, fill=MUTED, anchor="ra")
-    name = _font(27, 680)
+    draw.text((WIDTH - 60, HEIGHT - 62), f"Seen by {event['peers']} peers", font=small, fill=INK, anchor="ra")
+    name = _font(30, 850, 125)
     draw.text((WIDTH - 60, HEIGHT - 100), "Interdomain", font=name, fill=INK, anchor="ra")
     out = io.BytesIO()
     image.save(out, "PNG", optimize=True)
@@ -140,12 +139,12 @@ def picture(event: dict) -> bytes:
 
 
 def page(event: dict, site: str) -> str:
-    """For the programs that make link previews. People get the real page."""
+    """HTML with preview tags, served only to link-preview bots."""
     title = html.escape(event["summary"], quote=True)
     link = html.escape(f"{site}/event/{event['id']}", quote=True)
     facts = html.escape(
         f"{KINDS[event['kind']]}, started {event['started_at'][:16].replace('T', ' ')} UTC. "
-        f"Seen by {event['peers']} vantage points.",
+        f"Seen by {event['peers']} peers.",
         quote=True,
     )
     return f"""<!doctype html>

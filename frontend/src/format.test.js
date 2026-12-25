@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directPath, duration, feedQuery, outcome } from './format.js'
-import { grainScale, hang } from './sieve.js'
+import { byMinute, niceMax } from './activity.js'
 
-test('durations read like a person would say them', () => {
+test('durations use at most two units', () => {
   assert.equal(duration(45), '45 s')
   assert.equal(duration(125), '2 min')
   assert.equal(duration(3 * 3600 + 300), '3 h 5 min')
@@ -26,20 +26,19 @@ test('filters become a query string, defaults stay out of it', () => {
 })
 
 test('an interrupted event never claims to be restored', () => {
-  assert.equal(outcome({ status: 'closed', outcome: 'interrupted', duration_seconds: 60, kind: 'visibility_loss' }), 'we lost track')
+  assert.equal(outcome({ status: 'closed', outcome: 'interrupted', duration_seconds: 60, kind: 'visibility_loss' }), 'interrupted')
 })
 
-test('the grain scale fits the window and ignores one freak minute', () => {
-  const minutes = Array.from({ length: 60 }, () => ({ announcements: 500_000, withdrawals: 20_000 }))
-  minutes[10].announcements = 40_000_000
-  assert.equal(grainScale(minutes, 300), 2000)
-  assert.equal(grainScale([], 300), 1000)
+test('the y axis ends on a round number above the busiest minute', () => {
+  assert.equal(niceMax([{ announcements: 610_000, withdrawals: 20_000 }, { announcements: null, withdrawals: null }]), 1_000_000)
+  assert.equal(niceMax([{ announcements: 180_000, withdrawals: 20_000 }]), 200_000)
+  assert.equal(niceMax([]), 1000)
 })
 
 test('marks that do not fit are counted, not dropped silently', () => {
   const start = Date.parse('2026-01-01T00:00:00Z')
   const events = Array.from({ length: 5 }, (_, i) => ({ id: i, started_at: '2026-01-01T00:01:30Z' }))
-  const { piles, hidden } = hang(events, start, 3, 3)
+  const { piles, hidden } = byMinute(events, start, 3, 3)
   assert.deepEqual(piles[1].map((e) => e.id), [0, 1, 2])
   assert.deepEqual(hidden, [0, 2, 0])
 })

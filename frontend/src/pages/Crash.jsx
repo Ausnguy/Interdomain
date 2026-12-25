@@ -2,11 +2,11 @@ import { Link } from 'react-router-dom'
 import { useTitle } from '../useTitle.js'
 
 export function NotFound() {
-  useTitle('No route')
+  useTitle('Page not found')
   return (
     <div className="page prose">
-      <h1>No route to this page.</h1>
-      <p>Somebody withdrew it, or it was never announced. <Link to="/">The live page</Link> is still reachable.</p>
+      <div className="band"><h1>Page not found</h1></div>
+      <p>Go to the <Link to="/">event list</Link>, or search for a network above.</p>
     </div>
   )
 }
@@ -14,8 +14,8 @@ export function NotFound() {
 export function Crash() {
   return (
     <main className="page prose">
-      <h1>This page broke.</h1>
-      <p>That one is on us, not on BGP. <a href="/">Reload the live page</a>.</p>
+      <h1>This page crashed</h1>
+      <p><a href="/">Reload the event list</a>. If it keeps happening, please <a href="https://github.com/Ausnguy/Interdomain/issues">open an issue</a>.</p>
     </main>
   )
 }

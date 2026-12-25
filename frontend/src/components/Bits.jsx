@@ -30,7 +30,7 @@ export function Copy({ text, label = 'Copy' }) {
       await navigator.clipboard.writeText(text)
       setState('Copied')
     } catch {
-      setState('Select it by hand')
+      setState('Copy failed')
     }
     setTimeout(() => setState(label), 1800)
   }

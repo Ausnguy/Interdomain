@@ -1,20 +1,7 @@
 import { Link } from 'react-router-dom'
-import { count, country, KINDS, localTime, outcome, plural, RPKI, utcDay, utcTime } from '../format.js'
+import { count, country, KINDS, localTime, outcome, plural, utcDay, utcTime } from '../format.js'
 import { useNow } from '../useNow.js'
 import { Mark } from './Mark.jsx'
-
-function Agreement({ event }) {
-  if (event.kind !== 'visibility_loss') {
-    return <span>seen by {count(event.peers)} vantage points</span>
-  }
-  const share = Math.min(1, event.peers / Math.max(event.peers_usual, 1))
-  return (
-    <span className="agree">
-      <i style={{ '--share': share }} aria-hidden="true" />
-      {count(event.peers)} of {count(event.peers_usual)} vantage points
-    </span>
-  )
-}
 
 export function EventRow({ event, isNew }) {
   const now = useNow()
@@ -22,20 +9,15 @@ export function EventRow({ event, isNew }) {
     <li className="row" data-new={isNew || undefined} data-severity={event.severity}>
       <time dateTime={event.started_at} title={localTime(event.started_at)}>{utcTime(event.started_at)}</time>
       <span className="row-mark"><Mark kind={event.kind} severity={event.severity} label={KINDS[event.kind].name} /></span>
-      <div>
-        <Link className="row-title" to={`/event/${event.id}`}>{event.summary}</Link>
-        <p className="row-facts">
-          <span className={event.status === 'open' ? `open ${event.kind}` : undefined}>{outcome(event, now)}</span>
-          <Agreement event={event} />
-          {event.kind === 'origin_change' && <span>RPKI {RPKI[event.rpki]}</span>}
-          {event.network.country && <span>{country(event.network.country)}</span>}
-        </p>
-      </div>
+      <Link className="row-title" to={`/event/${event.id}`}>{event.summary}</Link>
+      <span className="row-country">{country(event.network.country)}</span>
+      <span className="row-peers">{count(event.peers)}{event.kind === 'visibility_loss' && ` of ${count(Math.max(event.peers, event.peers_usual))}`}<span className="narrow"> peers</span></span>
+      <span className={event.status === 'open' ? `row-status open ${event.kind}` : 'row-status'}>{outcome(event, now)}</span>
     </li>
   )
 }
 
-/** Small routes flapping in the same minute are one line, not a wall. */
+/** Low-severity flapping in the same minute is collapsed into one row. */
 function fold(events) {
   const rows = []
   for (const event of events) {
@@ -77,7 +59,8 @@ export function EventLog({ events, fresh, empty }) {
 
   return days.map(({ day, events: list }) => (
     <section key={day} aria-label={`Events of ${utcDay(day)}`}>
-      <h3 className="day">{utcDay(day)}, UTC</h3>
+      <h3 className="day">{utcDay(day)}</h3>
+      <div className="row row-head" aria-hidden="true"><span>UTC</span><span /><span>Event</span><span className="row-country">Country</span><span className="row-peers">Peers</span><span className="row-status">Status</span></div>
       <ol className="log">
         {fold(list).map((row) => <Row key={row.key} row={row} fresh={fresh} />)}
       </ol>

@@ -110,7 +110,7 @@ def main():
 
     try:
         # listen() never returns by itself. If one does die, stop everything
-        # and let the supervisor start again, rather than run half deaf.
+        # and let the supervisor start again, rather than run with some collectors missing.
         while all(worker.is_alive() for worker in workers):
             time.sleep(2)
 

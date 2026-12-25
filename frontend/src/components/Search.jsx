@@ -104,7 +104,7 @@ export function Search({ label, placeholder, large, autoFocus }) {
             ))}
           </ul>
           {searched && !hits.length && (
-            <p role="status">{found.error ?? 'Nobody by that name announces routes we know. Try the AS number, or an IP address.'}</p>
+            <p role="status">{found.error ?? 'No network found. Try an AS number or IP address.'}</p>
           )}
         </div>
       )}

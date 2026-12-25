@@ -19,8 +19,8 @@ class ApiKey:
 
 
 def _digest(secret: str) -> bytes:
-    # The secret is 256 random bits, so there is nothing to brute force and a
-    # deliberately slow password hash would only cost us time.
+    # The secret is 256 random bits, so it can't be brute forced and a slow
+    # password hash isn't needed.
     return hashlib.sha256(secret.encode()).digest()
 
 

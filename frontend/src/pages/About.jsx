@@ -6,36 +6,35 @@ export function About() {
   useTitle('How it works')
   return (
     <div className="page prose">
-      <h1>The internet is a group chat, and everyone talks at once.</h1>
-      <p className="lead">About 88,000 networks tell each other which addresses they can reach. The protocol is BGP. There is no central map, only the conversation.</p>
-      <p>When a network drops out of that conversation, its addresses stop existing for everyone else. In October 2021 Facebook did it to itself, and was gone for about six hours.</p>
-      <p>The RIPE NCC listens from routers around the world and publishes everything it hears. That is a wonderful thing to give away, and far too much to read. So this site reads it, and writes down the parts that matter.</p>
+      <div className="band"><h1>How it works</h1></div>
+      <p>Networks use BGP to tell each other which IP addresses they can reach. If a network's routes are withdrawn, the rest of the internet can't find it. That is what happened to Facebook for about six hours in October 2021.</p>
+      <p>RIPE NCC runs route collectors around the world. Routers at other networks peer with them and send every update they get, and RIPE publishes the result as <a href="https://ris-live.ripe.net/">RIS Live</a>. It comes to roughly 10,000 route changes a second. Interdomain reads that stream and looks for three kinds of event. In all of them, a "peer" is one of the routers feeding a collector.</p>
 
-      <h2>What counts as something happening</h2>
-      <h3><Mark kind="visibility_loss" severity="medium" /> Lost visibility</h3>
-      <p>RIPE publishes how many vantage points normally carry each route. When at least 60% of them withdraw it, and it stays that way for two minutes, we call it lost. Routes one network loses together become one event, and it closes when they are back. If a broader route still covers the addresses, we say so, because most traffic will still get through.</p>
-      <h3><Mark kind="origin_change" severity="medium" /> New origin</h3>
-      <p>A route announced by a network that doesn't normally announce it, or a piece of somebody else's block, seen by at least 10 vantage points in 5 networks and 3 collectors. It closes when they stop seeing it. We check it against RPKI, the public record of who may announce what. We never call it a hijack, because the route alone can't tell you that.</p>
-      <h3><Mark kind="flapping" severity="medium" /> Flapping</h3>
-      <p>A route withdrawn at least four times in ten minutes as seen by at least a quarter of the vantage points that carry it. Often a failing link or a misbehaving router.</p>
+      <h2><Mark kind="visibility_loss" severity="medium" /> Visibility loss</h2>
+      <p>At least 60% of the peers that normally carry a prefix have withdrawn it for two minutes. Prefixes that one network loses together are grouped into one event, which closes when they return. If a less specific route still covers the addresses, the event says so and is rated low, since most traffic will probably still get through.</p>
 
-      <h2>Where it is blind</h2>
+      <h2><Mark kind="origin_change" severity="medium" /> Origin change</h2>
+      <p>A prefix, or part of one, is announced by a network that doesn't normally announce it, and at least 10 peers in 5 networks on 3 collectors see it. The event closes when they stop seeing it. Each one is checked against RPKI, where address owners publish which networks may announce their space. An origin change can be a hijack, but it's often a planned move, so the site doesn't label any of them as hijacks.</p>
+
+      <h2><Mark kind="flapping" severity="medium" /> Flapping</h2>
+      <p>A quarter of the peers that carry a prefix each see it withdrawn at least four times in ten minutes. The usual causes are a bad link or a misbehaving router.</p>
+
+      <h2>Limitations</h2>
       <ul>
-        <li>We see routes, not traffic. A network can be reachable with a broken route, and broken with perfect ones.</li>
-        <li>What's normal comes from a RIPE snapshot that is up to eight hours old.</li>
-        <li>After a restart the detector listens for 15 minutes before it says anything. What is still broken then, it reports. Events that were open are marked as lost track of.</li>
-        <li>The country is where the network is registered, which isn't always where it is.</li>
-        <li>A quiet page means nothing crossed these thresholds. It doesn't mean the internet is fine.</li>
+        <li>It only sees routes. A network can have working routes and still be down, or lose a route without anyone noticing.</li>
+        <li>"Normal" comes from a RIPE snapshot that can be up to eight hours old.</li>
+        <li>After a restart, nothing is reported for 15 minutes. Events that were open before the restart are closed as interrupted.</li>
+        <li>Countries are where a network is registered, which may differ from where it operates.</li>
       </ul>
 
-      <h2>What it keeps about you</h2>
-      <p>No cookies, no analytics, no accounts. Your address is held in memory for a short while to count requests, and to guess which network you're on. It isn't written down. A pinned network stays in your browser.</p>
+      <h2>Privacy</h2>
+      <p>There are no cookies, analytics or accounts. Your IP address is kept in memory for a short time for rate limiting and to look up which network you're on. It isn't logged. A pinned network is saved in your browser only.</p>
 
-      <h2>Thanks</h2>
+      <h2>Data sources</h2>
       <p>
-        To the <a href="https://www.ripe.net/analyse/internet-measurements/routing-information-service-ris/">RIPE NCC's Routing Information Service</a> for the feed, the snapshots and the names, and to <a href="https://console.rpki-client.org/">rpki-client</a> for the RPKI data. Neither has anything to do with this site. And to Cloudflare, whose write-ups are why this exists.
+        Routing data, baselines and network names come from the <a href="https://www.ripe.net/analyse/internet-measurements/routing-information-service-ris/">RIPE NCC Routing Information Service</a>. RPKI data comes from <a href="https://console.rpki-client.org/">rpki-client</a>. Neither is affiliated with this site.
       </p>
-      <p><a href="https://github.com/Ausnguy/Interdomain">The code is open</a>, and <Link to="/feed">so is the feed</Link>.</p>
+      <p>The idea came from reading Cloudflare's posts about BGP outages. The code is <a href="https://github.com/Ausnguy/Interdomain">on GitHub</a>, and the events are also available as a <Link to="/feed">feed</Link>.</p>
     </div>
   )
 }

@@ -9,7 +9,7 @@ const spread = {
   },
 }
 
-test('every known vantage point gets a dot, in reporting order', () => {
+test('every known peer gets a dot, in reporting order', () => {
   const blobs = layOut(spread)
   assert.equal(blobs.flatMap((b) => b.dots).length, 158)
   const amsterdam = blobs.find((b) => b.city === 'Amsterdam')

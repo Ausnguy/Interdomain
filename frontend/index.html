@@ -5,18 +5,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#e8edef" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0f1e27" media="(prefers-color-scheme: dark)" />
-    <meta name="description" content="The internet's routing, minus the noise. Live BGP events for network people and the merely curious, on a page or over a websocket." />
+    <meta name="theme-color" content="#ffcf1a" />
+    <meta name="description" content="Live BGP events from RIPE RIS: networks losing visibility, origin changes and flapping routes, on a page or over a websocket." />
     <meta property="og:title" content="Interdomain" />
-    <meta property="og:description" content="Millions of routing updates in. The few that matter out." />
+    <meta property="og:description" content="Live BGP events: visibility loss, origin changes and flapping routes." />
     <meta property="og:type" content="website" />
     <title>Interdomain</title>
     <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>
-    <noscript>Interdomain draws live data, so it needs JavaScript. The API does not: try /v1/events.</noscript>
+    <noscript>This page needs JavaScript. The same data is available as JSON at /v1/events.</noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

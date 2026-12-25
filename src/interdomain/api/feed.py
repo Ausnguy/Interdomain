@@ -198,11 +198,11 @@ class Hub:
                             if notice.channel == PULSE_CHANNEL:
                                 loop.call_soon_threadsafe(self._pulse, json.loads(notice.payload))
 
-                        # Asked every time, notified or not: the log is the
-                        # truth and a notification only says when to look.
+                        # Asked every time, notified or not: rows can
+                        # arrive without a notification being seen.
                         self._catch_up(conn, loop)
 
-            except Exception as exc:  # this thread must outlive anything
+            except Exception as exc:  # keep the thread alive
                 self.healthy = False
                 print(f"Feed listener stopped ({type(exc).__name__}); retrying in {delay:g}s")
                 self._stop.wait(delay)
@@ -226,7 +226,7 @@ class Hub:
 
         for client in self.clients:
             if client.pulse and not client.queue.full():
-                client.queue.put_nowait((0, text))  # a missed pulse is no loss
+                client.queue.put_nowait((0, text))  # pulses are never replayed
 
     def _events(self, rows) -> None:
         for seq, change, event, prefixes in rows:

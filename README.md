@@ -1,14 +1,13 @@
 # Interdomain
 
-The internet's routing, minus the noise.
+Interdomain watches BGP, the protocol networks use to tell each other which IP
+addresses they can reach, and reports when something changes: a network whose
+prefixes were withdrawn, a prefix announced by a different network, or a route
+that keeps flapping.
 
-Networks tell each other which addresses they can reach over BGP. The RIPE NCC
-listens in around the world and publishes everything it hears: about 4,500
-messages, or 10,000 route changes, every second. Interdomain reads all of it
-and keeps the few things that mean something: a network that dropped
-off, a prefix announced by the wrong network, a route that won't sit still.
-
-You can look at them on a page, or have them pushed to you:
+The data comes from RIPE NCC's RIS Live, about 4,500 messages or 10,000 route
+changes a second. The result is a few events a minute, on a website and as a feed
+you can subscribe to.
 
 ```bash
 curl -N "http://127.0.0.1:8080/v1/tail?last=9"
@@ -16,22 +15,22 @@ curl -N "http://127.0.0.1:8080/v1/tail?last=9"
 
 ```text
 10:41 o Google LLC lost 1 of its 207 prefixes.
-10:44 o Google LLC lost 1 of its 207 prefixes, and got it back.
+10:44 o Google LLC lost 1 of its 207 prefixes, now restored.
 ```
 
-## What it reports
+## What it detects
 
-| Kind | When | Checked against |
+| Kind | Rule | Compared with |
 |---|---|---|
-| `visibility_loss` | At least 60% of the vantage points that normally carry a prefix withdraw it, and it stays that way for two minutes | [RIS whois dump](https://www.ris.ripe.net/dumps/): who normally announces each prefix, and how many peers normally see it |
-| `origin_change` | A prefix, or a piece of one, is announced by a network that doesn't normally announce it, seen by 10 peers in 5 networks on 3 collectors | The same baseline, and RPKI |
+| `visibility_loss` | At least 60% of the peers that normally carry a prefix have withdrawn it for two minutes | [RIS whois dump](https://www.ris.ripe.net/dumps/) |
+| `origin_change` | A prefix, or part of one, is announced by a network that doesn't normally announce it, seen by 10 peers in 5 networks on 3 collectors | RIS whois dump and RPKI |
 | `flapping` | A quarter of its peers each see a prefix withdrawn 4 times in ten minutes | |
 
-Every event says how many vantage points agree. None of them says "hijack" or
-"outage": a route can't tell you that. The site's "How it works" page lists what
-this approach is blind to.
+A peer is a router that feeds one of RIPE's route collectors. Events include how
+many peers saw them. They aren't labelled as hijacks or outages, because routing
+data alone can't confirm either.
 
-## How it fits together
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -44,39 +43,35 @@ flowchart LR
     PG --> API["FastAPI<br/>REST, websocket, SSE"] --> N["nginx + React site"]
 ```
 
-- **The detector keeps only what is broken.** Its state is "who has withdrawn
-  what", compared with RIPE's published normal, so it needs no table dump and
-  can judge minutes after starting. It uses about 1.3 GB, nearly all of it the
-  baseline (twice that for a moment every eight hours), and a few percent of
-  one core.
-- **The feed is a log.** Every change to an event is a row with a sequence
-  number, written in one transaction with the event. Clients resume from a
-  number, and are told if they were away longer than the log reaches.
-- **One listener, many clients.** The API holds one Postgres `LISTEN` and fans
-  out. A client that can't keep up is disconnected, not buffered.
-- **Batches count once.** The consumer stores its Kafka offset in the same
-  transaction as the data, and recognises a batch whose commit it never heard
-  back about.
+- The detector runs in memory and stores only withdrawn routes. It uses about
+  1.3 GB, mostly for the baseline, and a few percent of one core. Memory doubles
+  briefly when the baseline is renewed every eight hours.
+- Every change to an event gets a sequence number, so clients can reconnect and
+  pick up where they stopped.
+- The API holds one Postgres `LISTEN` connection for all clients and disconnects
+  clients that can't keep up.
+- The consumer stores its Kafka offset in the same transaction as the data, so
+  batches aren't counted twice after a crash.
 
-More in [docs/architecture.md](docs/architecture.md), and the reasons in
-[docs/decisions.md](docs/decisions.md). The API is described in
-[docs/api.md](docs/api.md).
+See [docs/architecture.md](docs/architecture.md) for details,
+[docs/decisions.md](docs/decisions.md) for the reasoning and
+[docs/api.md](docs/api.md) for the API.
 
 ## Run it
 
-Needs Docker with about 8 GB of memory to give.
+You need Docker with about 8 GB of memory.
 
 ```bash
 cp .env.example .env     # then set the two passwords in it
 docker compose --profile app up -d --build
 ```
 
-The site is at <http://127.0.0.1:8080>. The first events appear after 15 minutes,
-because the detector listens before it speaks.
+The site is at <http://127.0.0.1:8080>. The first events appear after about
+15 minutes, once the detector has collected enough data.
 
-To put it on the internet, read [docs/deploy.md](docs/deploy.md) first.
+Read [docs/deploy.md](docs/deploy.md) before making it public.
 
-## Work on it
+## Development
 
 Python 3.13 and Node 22.
 
@@ -104,13 +99,11 @@ TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:5433/postgres python -m p
 cd frontend && npm test && npm run lint
 ```
 
-## Related work
+## Related projects
 
 [Cloudflare Radar](https://radar.cloudflare.com/routing) and
-[bgp.tools](https://bgp.tools) show far more. [BGPalerter](https://github.com/nttgin/BGPalerter)
-watches your own prefixes and is what you should run if you operate a network.
-Interdomain is for the step before that: a small feed of events anyone can read
-or subscribe to.
+[bgp.tools](https://bgp.tools) cover much more. If you run a network and want
+alerts for your own prefixes, use [BGPalerter](https://github.com/nttgin/BGPalerter).
 
 ## Credits
 

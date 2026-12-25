@@ -22,7 +22,7 @@ function Month({ days, since: began }) {
       <div aria-hidden="true">
         {cells.map((cell) => <i key={cell.date} data-severity={cell.severity} data-unknown={(began && cell.date < began.slice(0, 10)) || undefined} title={`${utcDay(cell.date)}: ${plural(cell.events ?? 0, 'event')}`} />)}
       </div>
-      <figcaption>{plural(total, 'event')} on {plural(days.length, 'day')} of the last 30.{began && today - Date.parse(began) < 30 * 86_400_000 ? ` We have been watching ${since(began)}.` : ''}</figcaption>
+      <figcaption>{plural(total, 'event')} on {plural(days.length, 'day')} of the last 30.{began && today - Date.parse(began) < 30 * 86_400_000 ? ` Recording ${since(began)}.` : ''}</figcaption>
     </figure>
   )
 }
@@ -41,13 +41,13 @@ export function NetworkPage() {
   if (number == null || (error && error.status === 404)) {
     return (
       <div className="page prose">
-        <h1>We don't know AS{asn}.</h1>
-        <p>It may be private, unassigned, or newer than RIPE's list of names. <Link to="/">Back to the live page</Link>.</p>
+        <h1>AS{asn} not found</h1>
+        <p>It may be private, unassigned or too new for RIPE's list. <Link to="/">Back to events</Link>.</p>
       </div>
     )
   }
   if (error && !network) return <div className="page"><Problem error={error} retry={reload} /></div>
-  if (!network) return <div className="page"><Loading what="Looking it up" /></div>
+  if (!network) return <div className="page"><Loading what="Loading network" /></div>
 
   const open = log.data?.events.filter((event) => event.status === 'open') ?? []
   const last = log.data?.events[0]
@@ -58,8 +58,8 @@ export function NetworkPage() {
 
   const prefixes = (
     <section>
-      <h2>{plural(network.prefix_count, 'prefix', 'prefixes')} it normally announces</h2>
-      <p>The bar is how many of RIPE's vantage points carry each one.</p>
+      <h2>{plural(network.prefix_count, 'prefix', 'prefixes')}</h2>
+      <p>Prefixes this network normally announces, and how many RIS peers carry each one.</p>
       <ul className="carried">
         {network.prefixes.slice(0, all ? undefined : 24).map(({ prefix, peers_usual }) => (
           <li key={prefix}>
@@ -75,29 +75,28 @@ export function NetworkPage() {
 
   return (
     <div className="page">
-      <div className="head">
+      <div className="band">
         <p className="kind"><span><span className="code">AS{number}</span>{network.country && `, registered in ${country(network.country)}`}</span></p>
         <h1>{network.name}</h1>
-        <p className="lead">
-          {!log.data ? 'Checking its routes.' : open.length ? open[0].summary : last ? `No open events. The last one was ${duration((now - Date.parse(last.started_at)) / 1000)} ago.` : `We have recorded nothing about it ${since(status?.recording_since)}.`}
+        <p>
+          {!log.data ? 'Loading events' : open.length ? open[0].summary : last ? `No open events. The last was ${duration((now - Date.parse(last.started_at)) / 1000)} ago.` : `No events recorded ${since(status?.recording_since)}.`}
         </p>
-        <p><button type="button" onClick={() => pin(isPinned ? null : network)} aria-pressed={isPinned}>{isPinned ? 'Unpin from the live page' : 'Pin to the live page'}</button></p>
+        <p><button type="button" onClick={() => pin(isPinned ? null : network)} aria-pressed={isPinned}>{isPinned ? 'Unpin' : 'Pin to front page'}</button></p>
+        {network.days.length > 0 && <Month days={network.days} since={status?.recording_since} />}
       </div>
-      {network.days.length > 0 && <Month days={network.days} since={status?.recording_since} />}
       <div className="split">
         <div>
           {!quiet && (
             <section>
-              <h2>Its events</h2>
-              {log.data ? <EventLog events={log.data.events} /> : log.error ? <Problem error={log.error} retry={log.reload} /> : <Loading what="Fetching events" />}
+              <h2>Events</h2>
+              {log.data ? <EventLog events={log.data.events} /> : log.error ? <Problem error={log.error} retry={log.reload} /> : <Loading what="Loading events" />}
             </section>
           )}
           {prefixes}
         </div>
         <aside>
-          <section className="card">
-            <h2>Get told when it breaks</h2>
-            <p>Only this network, straight to your terminal or your code.</p>
+          <section>
+            <h2>Follow this network</h2>
             <Code label="Command to follow this network">{`curl -N "${location.origin}/v1/tail?asn=${number}&last=5"`}</Code>
           </section>
         </aside>
