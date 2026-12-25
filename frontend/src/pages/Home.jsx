@@ -247,8 +247,8 @@ export function Home() {
           <YourNetwork />
           <section className="card" aria-labelledby="take">
             <h2 id="take">Get this as a feed</h2>
-            <p>The same events, pushed the second we know. No account needed.</p>
-            <Code label="Command to follow the feed">{`curl -N "${location.origin}/v1/sse?last=5"`}</Code>
+            <p>The same events, a line each, the second we know. No account needed.</p>
+            <Code label="Command to follow the feed">{`curl -N "${location.origin}/v1/tail?last=9"`}</Code>
             <p className="card-actions"><Link to="/feed">Filter it, or use a websocket</Link></p>
           </section>
         </aside>

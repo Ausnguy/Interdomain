@@ -264,6 +264,37 @@ class NewKey(BaseModel):
         return value.strip()
 
 
+def sse_message(message: dict, text: str) -> str:
+    identity = f"id: {message['seq']}\n" if message["type"] == "event" else ""
+    return f"{identity}event: {message['type']}\ndata: {text}\n\n"
+
+
+SIGNS = {"visibility_loss": "o", "origin_change": "*", "flapping": "~"}
+
+
+def tail_line(message: dict, _text: str) -> str | None:
+    kind = message["type"]
+
+    if kind == "hello":
+        return "Listening. o lost visibility, * new origin, ~ flapping. Times are UTC.\n"
+
+    if kind == "gap":
+        return f"-- {message['detail']}\n"
+
+    if kind == "heartbeat":
+        return ""  # nothing to see, but it finds out whether anyone is there
+
+    if kind != "event" or message["change"] == "updated":
+        return None
+
+    event = message["event"]
+
+    if event["outcome"] == "interrupted":
+        return None  # we stopped watching; nothing happened
+
+    return f"{event['updated_at'][11:16]} {SIGNS[event['kind']]} {event['summary']}\n"
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -602,9 +633,9 @@ def _routes(app: FastAPI) -> None:
     def bearer(authorization: str | None) -> str:
         return (authorization or "").partition(" ")[2].strip()
 
-    @app.get("/v1/sse")
-    async def sse(request: Request, key: Caller):
-        """The same feed as server-sent events, for curl and EventSource."""
+    def follow(request: Request, key: ApiKey | None, write, media_type: str) -> StreamingResponse:
+        """The feed over plain HTTP. `write` turns a message into text, or into
+        None to leave it out."""
         try:
             wanted, after, pulse = stream_filter(request.query_params)
             last_id = request.headers.get("last-event-id")
@@ -630,15 +661,27 @@ def _routes(app: FastAPI) -> None:
         async def body():
             try:
                 async for text in outgoing(client, key, after):
-                    message = json.loads(text)
-                    identity = f"id: {message['seq']}\n" if message["type"] == "event" else ""
-                    yield f"{identity}event: {message['type']}\ndata: {text}\n\n"
+                    line = write(json.loads(text), text)
+
+                    if line is not None:
+                        yield line
             finally:
                 leave(key, address)
 
         return StreamingResponse(
-            body(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+            body(), media_type=media_type, headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         )
+
+    @app.get("/v1/sse")
+    async def sse(request: Request, key: Caller):
+        """The same feed as server-sent events, for EventSource."""
+        return follow(request, key, sse_message, "text/event-stream")
+
+    @app.get("/v1/tail")
+    async def tail(request: Request, key: Caller):
+        """The same feed for people: one sentence a line, to leave open in a
+        terminal. Beginnings and ends only."""
+        return follow(request, key, tail_line, "text/plain; charset=utf-8")
 
     @app.websocket("/v1/stream")
     async def stream(websocket: WebSocket):

@@ -36,7 +36,7 @@ export function PrefixPage() {
           <section className="card">
             <h2>Get told when it breaks</h2>
             <p>Events that touch this address space, and nothing else.</p>
-            <Code label="Command to follow this prefix">{`curl -N "${location.origin}/v1/sse?prefix=${data.prefix}&last=5"`}</Code>
+            <Code label="Command to follow this prefix">{`curl -N "${location.origin}/v1/tail?prefix=${data.prefix}&last=5"`}</Code>
           </section>
           {data.routes.length > 0 && (
             <section className="card">

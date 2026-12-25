@@ -1054,7 +1054,8 @@ def summarise(event: dict) -> str:
         verb = "announced" if event["status"] == "closed" and event["outcome"] == "reverted" else "is announcing"
         return f"{other} {verb} {_count(count, 'prefix')} normally announced by {name.rstrip('.')}. {verdict}"
 
-    return f"{name} has {_count(event['prefix_count'], 'prefix')} flapping."
+    verb = "had" if event["status"] == "closed" else "has"
+    return f"{name} {verb} {_count(event['prefix_count'], 'prefix')} flapping."
 
 
 def run(detector: Detector, messages: Iterable[dict], interval: float = 5.0):

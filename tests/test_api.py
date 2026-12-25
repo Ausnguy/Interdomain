@@ -200,6 +200,7 @@ def test_networks_prefixes_and_search(client):
         "/v1/activity?minutes=9999",
         "/v1/search?q=" + "a" * 100,
         "/v1/sse?kind=nope",
+        "/v1/tail?asn=x",
         "/v1/sse?after=abc",
         "/v1/search?q=a%00b",
         "/v1/events?prefix=fe80::%251",
@@ -287,6 +288,16 @@ def test_key_life(client, owner):
         assert closed.value.code == 4401
 
     assert client.get("/v1/status", headers=auth).status_code == 401
+
+
+def test_the_tail_is_for_people():
+    from interdomain.api.main import tail_line
+
+    event = body(updated_at="2026-01-01T10:41:59Z", kind="origin_change", summary="A is announcing B.")
+    assert tail_line({"type": "event", "change": "opened", "event": event}, "") == "10:41 * A is announcing B.\n"
+    assert tail_line({"type": "event", "change": "updated", "event": event}, "") is None
+    assert tail_line({"type": "event", "change": "closed", "event": {**event, "outcome": "interrupted"}}, "") is None
+    assert tail_line({"type": "pulse"}, "") is None
 
 
 def test_other_sites_cannot_mint_keys_and_nobody_gets_many(client):

@@ -19,7 +19,8 @@ raises the limits. `/openapi.json` has every parameter.
 ## The live feed
 
 `/v1/stream` is a websocket. `/v1/sse` is the same thing as server-sent events.
-Both take the same query parameters, repeated for more than one value:
+`/v1/tail` is for people: one plain sentence when an event begins and when it
+ends. All three take the same query parameters, repeated for more than one value:
 
 | | |
 |---|---|

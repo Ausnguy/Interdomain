@@ -11,7 +11,12 @@ off, a prefix announced by the wrong network, a route that won't sit still.
 You can look at them on a page, or have them pushed to you:
 
 ```bash
-curl -N "http://127.0.0.1:8080/v1/sse?last=5"
+curl -N "http://127.0.0.1:8080/v1/tail?last=9"
+```
+
+```text
+10:41 o Google LLC lost 1 of its 207 prefixes.
+10:44 o Google LLC lost 1 of its 207 prefixes, and got it back.
 ```
 
 ## What it reports

@@ -86,7 +86,7 @@ server {
         proxy_read_timeout 15s;
     }
 
-    location ~ ^/v1/(stream|sse)$ {
+    location ~ ^/v1/(stream|sse|tail)$ {
         limit_conn streams 60;
         proxy_pass http://api:8000;
         proxy_http_version 1.1;

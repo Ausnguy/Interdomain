@@ -33,7 +33,11 @@ function parse(form) {
 const with5 = (query) => `${query ? `${query}&` : '?'}last=5`
 
 const SNIPPETS = {
-  Terminal: (query, host) => `curl -N "${host}/v1/sse${with5(query)}"`,
+  Terminal: (query, host) => `# One sentence a line, for reading
+curl -N "${host}/v1/tail${with5(query)}"
+
+# Everything we know, for programs
+curl -N "${host}/v1/sse${with5(query)}"`,
   Python: (query, host) => `import json, time
 from websockets.sync.client import connect  # pip install websockets
 from websockets.exceptions import WebSocketException

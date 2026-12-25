@@ -98,7 +98,7 @@ export function NetworkPage() {
           <section className="card">
             <h2>Get told when it breaks</h2>
             <p>Only this network, straight to your terminal or your code.</p>
-            <Code label="Command to follow this network">{`curl -N "${location.origin}/v1/sse?asn=${number}&last=5"`}</Code>
+            <Code label="Command to follow this network">{`curl -N "${location.origin}/v1/tail?asn=${number}&last=5"`}</Code>
           </section>
         </aside>
       </div>
