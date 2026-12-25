@@ -18,7 +18,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from interdomain.config import REFERENCE_DIR
 from interdomain.ingestion.ripe_client import RipeRisClient
 from interdomain.processing.detector import Detector, Settings, run
-from interdomain.processing.reference import download_stale, load_reference
+from interdomain.processing.reference import download_stale, fetch_rpki, load_reference
 
 
 def record(minutes: float, target: str) -> None:
@@ -40,7 +40,9 @@ def record(minutes: float, target: str) -> None:
 def replay(source: str) -> None:
     download_stale(REFERENCE_DIR)
     # Short, because recordings are. Everything from before still counts.
-    detector = Detector(load_reference(REFERENCE_DIR), Settings(warmup=300))
+    reference = load_reference(REFERENCE_DIR)
+    reference.rpki = fetch_rpki(REFERENCE_DIR)
+    detector = Detector(reference, Settings(warmup=300))
     events = {}
 
     with gzip.open(source, "rt") as lines:

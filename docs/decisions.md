@@ -59,6 +59,11 @@ say nothing, or "we lost track", over inventing an outage.
 **Say it:** "For an alerting system, precision buys trust. I would rather miss
 one than make people ignore the next."
 
+The best example came from checking one alert by hand. The site said RPKI forbade
+a route. RIPE said RPKI allowed it. Both were right, an hour apart: the owner had
+updated the record and then moved the prefix. The fix was not a threshold but
+freshness, plus judging open events again when new data arrives.
+
 ## 6. A log with sequence numbers
 
 **The idea.** Every change to an event is a row in `event_log` with an increasing

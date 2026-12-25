@@ -10,7 +10,6 @@ Parsing is pure; downloading and reading files are at the end.
 
 import gzip
 import ipaddress
-import json
 import os
 import re
 import time
@@ -20,13 +19,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+# file: (address, seconds until it is worth asking again)
 SOURCES = {
-    "ris4.gz": "https://www.ris.ripe.net/dumps/riswhoisdump.IPv4.gz",
-    "ris6.gz": "https://www.ris.ripe.net/dumps/riswhoisdump.IPv6.gz",
-    "asn.txt": "https://ftp.ripe.net/ripe/asnames/asn.txt",
-    "vrps.json": "https://console.rpki-client.org/vrps.json",
+    "ris4.gz": ("https://www.ris.ripe.net/dumps/riswhoisdump.IPv4.gz", 8 * 3600),
+    "ris6.gz": ("https://www.ris.ripe.net/dumps/riswhoisdump.IPv6.gz", 8 * 3600),
+    "asn.txt": ("https://ftp.ripe.net/ripe/asnames/asn.txt", 8 * 3600),
 }
-MAX_AGE_SECONDS = 8 * 3600
+# Apart from the rest, because it must be fresh: an owner who moves a prefix
+# changes RPKI minutes before the route. With an hour-old copy every planned
+# move looks like a hijack.
+RPKI_FILE = "vrps.csv"
+RPKI_URL = "https://console.rpki-client.org/vrps.csv"
+RPKI_MAX_AGE_SECONDS = 600
 MAX_DOWNLOAD_BYTES = 400 * 1024 * 1024
 
 
@@ -71,6 +75,10 @@ class Network:
     country: str | None = None
 
 
+LEGAL_FORMS = frozenset(
+    "ab ag as asa aps bv bvba co corp doo eood gmbh inc jsc kft kg limited llc lp ltd me nv ojsc oo ooo oy oyj "
+    "pjsc plc sa sarl sas sia sl sp spa srl sro zao zoo z o".split()
+)
 _COUNTRY = re.compile(r", ([A-Z]{2})$")
 
 
@@ -90,9 +98,14 @@ def parse_as_names(lines: Iterable[str]) -> dict[int, Network]:
         name = title.strip() if separator else ""
 
         if not name:
-            # Some registries write "HANDLE Real Name" without the dash.
-            first, _, others = text.partition(" ")
-            name = others if first.isupper() and any(c.islower() for c in others) else text
+            # Without the dash it is "HANDLE Real Name", unless all that would
+            # be left is a legal form, as in "SURF B.V.".
+            _, _, others = text.partition(" ")
+            words = ["".join(c for c in w if c.isalnum()).lower() for w in others.split()]
+            name = others if any(w and w not in LEGAL_FORMS for w in words) else text
+
+        if name.count('"') % 2:
+            name = name.replace('"', "")
 
         networks[int(number)] = Network(
             asn=int(number),
@@ -113,20 +126,23 @@ class Rpki:
     """Route origin validation, RFC 6811."""
 
     roas: dict[tuple[int, int, int], list[tuple[int, int]]] = field(default_factory=dict)
+    fetched_at: float = 0.0
 
     @classmethod
-    def from_roas(cls, roas: Iterable[dict]) -> "Rpki":
+    def from_csv(cls, lines: Iterable[str], fetched_at: float = 0.0) -> "Rpki":
+        """Rows of "AS13335,1.0.0.0/24,24,apnic,1798726655"."""
         table: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
 
-        for roa in roas:
-            network = ipaddress.ip_network(roa["prefix"])
-            asn = roa["asn"]
-            asn = int(asn[2:]) if isinstance(asn, str) else int(asn)
-            table.setdefault(_key(network), []).append(
-                (asn, int(roa.get("maxLength") or network.prefixlen))
-            )
+        for line in lines:
+            parts = line.split(",")
 
-        return cls(table)
+            if len(parts) < 3 or not parts[0].startswith("AS") or not parts[0][2:].isdigit():
+                continue  # the header
+
+            network = ipaddress.ip_network(parts[1])
+            table.setdefault(_key(network), []).append((int(parts[0][2:]), int(parts[2] or network.prefixlen)))
+
+        return cls(table, fetched_at)
 
     def covering(self, prefix: str) -> list[tuple[int, int]]:
         network = ipaddress.ip_network(prefix)
@@ -174,11 +190,15 @@ class Reference:
 
 def _download(url: str, target: Path) -> None:
     temporary = target.with_suffix(target.suffix + ".part")
-    request = urllib.request.Request(url, headers={"User-Agent": "interdomain"})
+    request = urllib.request.Request(url, headers={"User-Agent": "interdomain", "Accept-Encoding": "gzip"})
     size = 0
 
     with urllib.request.urlopen(request, timeout=60) as response, open(temporary, "wb") as out:
-        while chunk := response.read(1 << 20):
+        # Already compressed files come as they are, others packed on the way.
+        packed = response.headers.get("Content-Encoding") == "gzip"
+        body = gzip.GzipFile(fileobj=response) if packed else response
+
+        while chunk := body.read(1 << 20):
             size += len(chunk)
 
             if size > MAX_DOWNLOAD_BYTES:
@@ -195,10 +215,10 @@ def download_stale(cache_dir: Path) -> bool:
     cache_dir.mkdir(parents=True, exist_ok=True)
     changed = False
 
-    for name, url in SOURCES.items():
+    for name, (url, max_age) in SOURCES.items():
         path = cache_dir / name
 
-        if path.exists() and time.time() - path.stat().st_mtime < MAX_AGE_SECONDS:
+        if path.exists() and time.time() - path.stat().st_mtime < max_age:
             continue
 
         try:
@@ -212,7 +232,23 @@ def download_stale(cache_dir: Path) -> bool:
     return changed
 
 
+def fetch_rpki(cache_dir: Path) -> Rpki:
+    """Always asks for a new copy. Raises when there isn't one."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / RPKI_FILE
+    _download(RPKI_URL, path)
+
+    with open(path, encoding="ascii") as lines:
+        rpki = Rpki.from_csv(lines, time.time())
+
+    if len(rpki.roas) < 100_000:
+        raise ValueError(f"RPKI data looks truncated: {len(rpki.roas):,} prefixes")
+
+    return rpki
+
+
 def load_reference(cache_dir: Path) -> Reference:
+    """Everything but RPKI, which has its own rhythm."""
     routes: dict[str, dict[int, int]] = {}
     built: list[float] = []
 
@@ -226,13 +262,10 @@ def load_reference(cache_dir: Path) -> Reference:
     with open(cache_dir / "asn.txt", encoding="utf-8", errors="replace") as lines:
         networks = parse_as_names(lines)
 
-    with open(cache_dir / "vrps.json", encoding="utf-8") as handle:
-        rpki = Rpki.from_roas(json.load(handle)["roas"])
-
-    if len(routes) < 500_000 or len(networks) < 50_000 or len(rpki.roas) < 100_000:
+    if len(routes) < 500_000 or len(networks) < 50_000:
         raise ValueError(
             "Reference data looks truncated: "
-            f"{len(routes):,} prefixes, {len(networks):,} networks, {len(rpki.roas):,} ROAs"
+            f"{len(routes):,} prefixes, {len(networks):,} networks"
         )
 
-    return Reference(routes, networks, rpki, min(built))
+    return Reference(routes, networks, Rpki(), min(built))

@@ -12,7 +12,12 @@ def test_ris_whois_keeps_every_origin_and_skips_the_rest():
     "line, name, country",
     [
         ("13335 CLOUDFLARENET - Cloudflare, Inc., US", "Cloudflare, Inc.", "US"),
-        ("8359 MTS MTS PJSC, RU", "MTS MTS PJSC", "RU"),
+        ("8359 MTS MTS PJSC, RU", "MTS PJSC", "RU"),
+        ('9049 ERTH-AS JSC "ER-Telecom Holding", RU', 'JSC "ER-Telecom Holding"', "RU"),
+        ('5 DMKD-AS METALLURGICAL PLANT", UA', "METALLURGICAL PLANT", "UA"),
+        ("1155 SURF B.V., NL", "SURF B.V.", "NL"),
+        ("218095 akdeniznet33 Akdeniznet Limited Sirketi, TR", "Akdeniznet Limited Sirketi", "TR"),
+        ("39603 P4NET P4 Sp. z o.o., PL", "P4 Sp. z o.o.", "PL"),
         ("8997 ASN-SPBNIT Some Telecom JSC, RU", "Some Telecom JSC", "RU"),
         ("7 UK-MOD, GB", "UK-MOD", "GB"),
         ("9 NOCOUNTRY", "NOCOUNTRY", None),
@@ -26,11 +31,12 @@ def test_as_names(line, name, country):
 
 @pytest.fixture
 def rpki():
-    return Rpki.from_roas(
+    return Rpki.from_csv(
         [
-            {"asn": 1, "prefix": "192.0.2.0/24", "maxLength": 24},
-            {"asn": "AS2", "prefix": "2001:db8::/32", "maxLength": 40},
-            {"asn": 0, "prefix": "198.51.100.0/24", "maxLength": 24},
+            "ASN,IP Prefix,Max Length,Trust Anchor,Expires\n",
+            "AS1,192.0.2.0/24,24,ripe,1798726655\n",
+            "AS2,2001:db8::/32,40,ripe,1798726655\n",
+            "AS0,198.51.100.0/24,24,ripe,1798726655\n",
         ]
     )
 

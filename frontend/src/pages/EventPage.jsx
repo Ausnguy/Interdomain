@@ -45,7 +45,7 @@ function Path({ event }) {
         not_found: 'The owner has not published who may announce this space, so there is nothing to check against.',
         invalid_origin: 'The owner has published who may announce this space, and this network is not on the list.',
         invalid_length: 'The network is allowed, but not for a prefix this specific.',
-      }[event.rpki]}</p>
+      }[event.rpki]}{event.rpki_checked_at && ` Checked at ${utcTime(event.rpki_checked_at)} UTC.`}</p>
       {event.same_operator_hint && <p>The two names look like one company. Probably housekeeping.</p>}
       {event.as_path.length > 0 && (
         <>

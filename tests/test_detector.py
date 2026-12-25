@@ -18,7 +18,7 @@ def detector():
         OTHER: Network(OTHER, "Rival Hosting", "RIVAL", "DE"),
         FRIEND: Network(FRIEND, "ACME Networks LLC", "ACME-2", "US"),
     }
-    rpki = Rpki.from_roas([{"asn": OWNER, "prefix": "10.0.0.0/24", "maxLength": 24}, {"asn": OWNER, "prefix": "10.9.0.0/16", "maxLength": 16}])
+    rpki = Rpki.from_csv([f"AS{OWNER},10.0.0.0/24,24,x,0", f"AS{OWNER},10.9.0.0/16,16,x,0"])
     found = Detector(Reference(routes, names, rpki, T0), Settings(warmup=0))
     found.process(update(0, T0))
     return found
@@ -240,7 +240,7 @@ def test_spread_is_the_real_order(detector):
 def slow_start():
     """Still listening for its first 15 minutes, with a /16 around the /24s."""
     routes = {prefix: {OWNER: PEERS} for prefix in OWNED} | {"10.20.0.0/22": {OWNER: PEERS}}
-    rpki = Rpki.from_roas([{"asn": OWNER, "prefix": "10.0.0.0/24", "maxLength": 24}])
+    rpki = Rpki.from_csv([f"AS{OWNER},10.0.0.0/24,24,x,0"])
     found = Detector(Reference(routes, {}, rpki, T0), Settings(warmup=900))
     found.process(update(0, T0))
     return found
@@ -457,3 +457,20 @@ def test_nothing_is_left_behind(detector):
     everyone(detector, T0 + 145, announce=OWNED[1:4])
     detector.tick()
     assert not (detector.open or detector.withdrawn or detector.losses or detector.loss_event or detector.foreign or detector.sample_path)
+
+
+def test_a_planned_move_is_cleared_once_rpki_catches_up(detector):
+    everyone(detector, T0 + 1, announce=["10.0.0.0/24"], origin=OTHER)
+    event, _ = only(detector.tick())
+    assert event.severity == "high" and detector.wants_rpki
+    detector.set_rpki(Rpki.from_csv([f"AS{OTHER},10.0.0.0/24,24,x,0"]))
+    event, change = only(quiet(detector, 5, 10))
+    body = detector.describe(event)
+    assert change == "updated" and body["rpki"] == "valid" and body["severity"] == "low"
+    assert body["timeline"][-1]["text"] == "RPKI now allows it."
+    assert not detector.wants_rpki and quiet(detector, 10, 60) == []
+
+
+def test_a_new_baseline_keeps_the_rpki_data(detector):
+    detector.set_reference(Reference({p: {OWNER: PEERS} for p in OWNED}, {}))
+    assert detector.reference.rpki.roas

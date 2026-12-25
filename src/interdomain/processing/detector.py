@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from interdomain.processing.origins import flatten_path, origin_asn
-from interdomain.processing.reference import Reference
+from interdomain.processing.reference import Reference, Rpki
 
 
 @dataclass(frozen=True)
@@ -212,11 +212,17 @@ class Detector:
         self.changed: dict[str, tuple[Event, str]] = {}
         # Events to close at the next tick: (event, outcome, note).
         self.pending: list[tuple[Event, str, str]] = []
+        # Set when an event says "invalid": time to look at RPKI again.
+        self.wants_rpki = False
+        self.rpki_changed = False
         self.set_reference(reference)
 
     # -- reference ---------------------------------------------------------
 
     def set_reference(self, reference: Reference) -> None:
+        if not reference.rpki.roas and hasattr(self, "reference"):
+            reference.rpki = self.reference.rpki  # renewed separately
+
         self.reference = reference
         self.routes = reference.routes
         self.owner_cache.clear()
@@ -228,6 +234,12 @@ class Detector:
                     self.usual_count[asn] += 1
 
         self._settle_with_reference()
+
+    def set_rpki(self, rpki: Rpki) -> None:
+        self.reference.rpki = rpki
+        self.owner_cache.clear()
+        self.wants_rpki = False
+        self.rpki_changed = True
 
     def _settle_with_reference(self) -> None:
         """A newer baseline already includes what happened before it was made.
@@ -735,6 +747,10 @@ class Detector:
 
         self.foreign_dirty.clear()
 
+        if self.rpki_changed:
+            self.rpki_changed = False
+            self._recheck_rpki(touched)
+
         for event, change, notes in touched.values():
             if not event.open_prefixes:
                 self._close(event, "reverted", "Hardly anyone sees it any more.")
@@ -742,6 +758,27 @@ class Detector:
 
             event.severity = self._origin_severity(event)
             self._mark(event, change, " ".join(notes[:3]) or None)
+
+    def _recheck_rpki(self, touched: dict) -> None:
+        for event in self.open.values():
+            if event.kind != "origin_change":
+                continue
+
+            before = _worst_rpki(event)
+
+            for prefix in event.open_prefixes:
+                event.rpki[prefix] = self.reference.rpki.validate(prefix, event.other_asn)[0]
+
+            after = _worst_rpki(event)
+
+            if after != before:
+                note = {
+                    "valid": "RPKI now allows it.",
+                    "not_found": "RPKI no longer covers it.",
+                    "invalid_length": "RPKI now allows the network, but not a prefix this specific.",
+                    "invalid_origin": "RPKI now forbids it.",
+                }[after]
+                touched.setdefault(event.id, (event, "updated", []))[2].insert(0, note)
 
     def _origin_new(self, prefix: str, origin: int, owner: int, peers: list[str], touched: dict) -> None:
         state = self.reference.rpki.validate(prefix, origin)[0]
@@ -771,6 +808,7 @@ class Detector:
         event.prefixes[prefix] = (len(peers), usual[1] if usual else 0, covering[0] if covering else None)
         event.open_prefixes.add(prefix)
         event.rpki[prefix] = state
+        self.wants_rpki = self.wants_rpki or state == "invalid_origin"
         event.peak = max(event.peak, len(event.open_prefixes))
         event.peers = max(event.peers, len(peers))
         event.last_change = self.now
@@ -928,16 +966,20 @@ class Detector:
             body["peers_usual"] = max(event.peers_usual, event.peers)
 
         if event.kind == "origin_change":
-            order = ("valid", "not_found", "invalid_length", "invalid_origin")
             states = Counter(event.rpki.values())
             body["new_origin"] = self.network(event.other_asn)
-            body["rpki"] = max(states, key=order.index)
+            body["rpki"] = _worst_rpki(event)
+            body["rpki_checked_at"] = _iso(self.reference.rpki.fetched_at or None)
             body["rpki_counts"] = dict(states)
             body["same_operator_hint"] = self.same_operator(event.asn, event.other_asn)
             body["as_path"] = [self.network(asn) for asn in collapse(event.path)]
 
         body["summary"] = summarise(body)
         return body
+
+
+def _worst_rpki(event: Event) -> str:
+    return max(event.rpki.values(), key=("valid", "not_found", "invalid_length", "invalid_origin").index)
 
 
 def _addresses(prefixes: Iterable[str]) -> int:

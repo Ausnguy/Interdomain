@@ -14,7 +14,13 @@ from confluent_kafka import KafkaError
 
 from interdomain.config import DETECTOR_WARMUP_SECONDS, REFERENCE_DIR
 from interdomain.processing.detector import Detector, Settings
-from interdomain.processing.reference import Reference, download_stale, load_reference
+from interdomain.processing.reference import (
+    RPKI_MAX_AGE_SECONDS,
+    Reference,
+    download_stale,
+    fetch_rpki,
+    load_reference,
+)
 from interdomain.shutdown import stop_on_sigterm
 from interdomain.storage.events import (
     heartbeat,
@@ -28,6 +34,8 @@ from interdomain.streaming.kafka import create_detector_consumer, decode_bgp_eve
 
 TICK_SECONDS = 5
 REFERENCE_CHECK_SECONDS = 900
+# At most this often, even when a suspicious origin asks for the newest data.
+RPKI_MIN_SECONDS = 120
 PULSE_SECONDS = 1
 MAX_UNSENT_CHANGES = 5_000
 
@@ -83,6 +91,7 @@ def main():
     print("Loading reference data (RIPE routes, AS names, RPKI)...")
     download_stale(REFERENCE_DIR)
     reference = load_reference(REFERENCE_DIR)
+    reference.rpki = fetch_rpki(REFERENCE_DIR)
     detector = Detector(reference, Settings(warmup=DETECTOR_WARMUP_SECONDS), wall_clock=time.time)
     print(
         f"{len(reference.routes):,} prefixes, {len(reference.networks):,} networks, "
@@ -101,7 +110,8 @@ def main():
 
     consumer = create_detector_consumer()
     background = ThreadPoolExecutor(1)
-    refreshing = None
+    refreshing = refreshing_rpki = None
+    rpki_checked = time.monotonic()
     started_at = datetime.now(timezone.utc)
     last_tick = last_pulse = time.monotonic()
     peers: set[str] = set()
@@ -178,6 +188,20 @@ def main():
                 elif refreshing is None and now - reference_checked >= REFERENCE_CHECK_SECONDS:
                     reference_checked = now
                     refreshing = background.submit(newer_reference)
+
+                if refreshing_rpki is not None and refreshing_rpki.done():
+                    try:
+                        detector.set_rpki(refreshing_rpki.result())
+                    except Exception as exc:
+                        print(f"RPKI refresh failed, keeping the old data: {exc!r}")
+
+                    refreshing_rpki = None
+
+                elif refreshing_rpki is None and now - rpki_checked >= (
+                    RPKI_MIN_SECONDS if detector.wants_rpki else RPKI_MAX_AGE_SECONDS
+                ):
+                    rpki_checked = now
+                    refreshing_rpki = background.submit(fetch_rpki, REFERENCE_DIR)
 
                 if not reference_stored:
                     reference_stored = publisher.run(

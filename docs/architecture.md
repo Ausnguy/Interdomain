@@ -26,6 +26,9 @@ State is kept per *vantage point*, one router feeding one collector.
   about any prefix.
 - **A hole in our own feed** of 20 seconds or more clears everything: routes may
   have come back unseen, and a ghost outage is worse than a missed one.
+- **RPKI** is renewed every ten minutes, and within two when an origin looks
+  forbidden. Owners change RPKI shortly before they move a prefix, so an old copy
+  turns planned moves into accusations. Open events are judged again each time.
 - **An unusual origin** counts only while vantage points say it, so an origin
   change ends when the route does. One that lasts six hours is taken as the new
   normal until the next baseline.
