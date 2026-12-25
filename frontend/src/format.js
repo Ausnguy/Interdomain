@@ -62,11 +62,18 @@ export function outcome(event, now = Date.now()) {
     {
       restored: `restored after ${lasted}`,
       not_restored: 'not restored after 6 h',
-      interrupted: 'interrupted',
+      interrupted: 'end not recorded',
       settled: event.kind === 'flapping' ? `stopped after ${lasted}` : 'became permanent',
       reverted: `ended after ${lasted}`,
     }[event.outcome] ?? 'closed'
   )
+}
+
+/** The summary without what the page shows elsewhere, split after the leading network name. */
+export function headline(event) {
+  const text = event.summary.replace(/ No RPKI record\.$/, '').replace(/, now restored\.$/, '').replace(/\.$/, '')
+  const name = [event.new_origin?.name, event.network.name].find((n) => n && text.startsWith(n)) ?? ''
+  return { name, rest: text.slice(name.length), text }
 }
 
 /** Where a typed search should go when it is already an address. */

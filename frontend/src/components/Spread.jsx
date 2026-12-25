@@ -18,7 +18,6 @@ export function Spread({ kind, spread, usual }) {
   const knee = Math.max(bulk(times), 0.1)
   const toTime = useCallback((p) => (p <= 0.8 ? (p / 0.8) * knee : knee + ((p - 0.8) / 0.2) * (end - knee)), [knee, end])
   const box = useRef(null)
-  const small = matchMedia('(max-width: 640px)').matches
   const [position, setPosition] = useState(1)
   const [playing, setPlaying] = useState(false)
   const now = position >= 1 ? end : toTime(position)
@@ -66,10 +65,10 @@ export function Spread({ kind, spread, usual }) {
           <g key={blob.city}>
             <title>{`${blob.city}: ${blob.times.length} peers`}</title>
             {Math.hypot(blob.x - blob.home.x, blob.y - blob.home.y) > blob.r && <line x1={blob.home.x} y1={blob.home.y} x2={blob.x} y2={blob.y} />}
-            {blob.dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r={3.1} data-done={dot.at <= now || undefined} />)}
+            {blob.dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r={2.6} data-done={dot.at <= now || undefined} />)}
           </g>
         ))}
-        {labels(blobs, small ? 21 : 11).map((label) => <text key={label.city} x={label.x} y={label.y}>{label.city}</text>)}
+        {labels(blobs, 11).map((label) => <text key={label.city} x={label.x} y={label.y} textAnchor={label.anchor}>{label.text}</text>)}
       </svg>
       <div className="spread-bar">
         <button type="button" onClick={() => (playing ? setPlaying(false) : position >= 1 ? play() : setPlaying(true))}>{playing ? 'Pause' : position >= 1 ? 'Replay' : 'Continue'}</button>
@@ -84,8 +83,14 @@ export function Spread({ kind, spread, usual }) {
         />
         <p><strong>{count(done)}</strong> {VERB[kind]} <span>after {clock(now)}</span></p>
       </div>
+      <ul className="cities">
+        {[...blobs].sort((a, b) => b.times.length - a.times.length).map(({ city, times: reported }) => {
+          const n = reported.filter((at) => at <= now).length
+          return <li key={city}><span>{city}</span><i style={{ '--share': n / reported.length }} aria-hidden="true" /><span>{count(n)} of {count(reported.length)}</span></li>
+        })}
+      </ul>
       <figcaption>
-        Each dot is a router peering with the RIPE collector in that city. It changes colour at the time it {kind === 'visibility_loss' ? 'withdrew' : 'first saw the new origin for'} {spread.prefix}.
+        Routers are shown at the city of the RIPE collector they peer with, and fill in at the time they {kind === 'visibility_loss' ? 'withdrew' : 'first saw the new origin for'} {spread.prefix}.
         {kind === 'visibility_loss' && usual > times.length && ` ${count(usual - times.length)} more normally carry the prefix but sent no withdrawal.`}
       </figcaption>
     </figure>

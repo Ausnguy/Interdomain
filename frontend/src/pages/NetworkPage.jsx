@@ -3,7 +3,7 @@ import { Link, useOutletContext, useParams } from 'react-router-dom'
 import { useApi } from '../api.js'
 import { Code, Loading, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
-import { count, country, duration, plural, since, utcDay } from '../format.js'
+import { count, country, duration, headline, plural, since, utcDay } from '../format.js'
 import { pin, usePinned } from '../pinned.js'
 import { useNow } from '../useNow.js'
 import { useTitle } from '../useTitle.js'
@@ -22,6 +22,7 @@ function Month({ days, since: began }) {
       <div aria-hidden="true">
         {cells.map((cell) => <i key={cell.date} data-severity={cell.severity} data-unknown={(began && cell.date < began.slice(0, 10)) || undefined} title={`${utcDay(cell.date)}: ${plural(cell.events ?? 0, 'event')}`} />)}
       </div>
+      <p className="ends"><span>{utcDay(cells[0].date)}</span><span>Today</span></p>
       <figcaption>{plural(total, 'event')} on {plural(days.length, 'day')} of the last 30.{began && today - Date.parse(began) < 30 * 86_400_000 ? ` Recording ${since(began)}.` : ''}</figcaption>
     </figure>
   )
@@ -79,9 +80,9 @@ export function NetworkPage() {
         <p className="kind"><span><span className="code">AS{number}</span>{network.country && `, registered in ${country(network.country)}`}</span></p>
         <h1>{network.name}</h1>
         <p>
-          {!log.data ? 'Loading events' : open.length ? open[0].summary : last ? `No open events. The last was ${duration((now - Date.parse(last.started_at)) / 1000)} ago.` : `No events recorded ${since(status?.recording_since)}.`}
+          {!log.data ? 'Loading events' : open.length ? `${headline(open[0]).text}.` : last ? `No open events. The last was ${duration((now - Date.parse(last.started_at)) / 1000)} ago.` : `No events recorded ${since(status?.recording_since)}.`}
         </p>
-        <p><button type="button" onClick={() => pin(isPinned ? null : network)} aria-pressed={isPinned}>{isPinned ? 'Unpin' : 'Pin to front page'}</button></p>
+        <p><button type="button" className="quiet" onClick={() => pin(isPinned ? null : network)} aria-pressed={isPinned}>{isPinned ? 'Unpin' : 'Pin to front page'}</button></p>
         {network.days.length > 0 && <Month days={network.days} since={status?.recording_since} />}
       </div>
       <div className="split">
@@ -89,7 +90,7 @@ export function NetworkPage() {
           {!quiet && (
             <section>
               <h2>Events</h2>
-              {log.data ? <EventLog events={log.data.events} /> : log.error ? <Problem error={log.error} retry={log.reload} /> : <Loading what="Loading events" />}
+              {log.data ? <EventLog events={log.data.events} hideCountry /> : log.error ? <Problem error={log.error} retry={log.reload} /> : <Loading what="Loading events" />}
             </section>
           )}
           {prefixes}

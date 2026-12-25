@@ -2,14 +2,15 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
 import { request, useApi } from '../api.js'
 import { Activity } from '../components/Activity.jsx'
-import { Code, Loading, Problem } from '../components/Bits.jsx'
+import { Loading, Problem } from '../components/Bits.jsx'
 import { EventLog } from '../components/EventLog.jsx'
-import { Search } from '../components/Search.jsx'
-import { count, country, duration, KINDS, outcome, plural, utcTime } from '../format.js'
+import { count, headline, KINDS, outcome, plural, utcTime } from '../format.js'
 import { useFeed } from '../live.js'
 import { pin, usePinned } from '../pinned.js'
 import { useNow } from '../useNow.js'
 import { useTitle } from '../useTitle.js'
+
+const millions = new Intl.NumberFormat('en', { notation: 'compact', compactDisplay: 'long', maximumFractionDigits: 1 })
 
 function Summary({ status, error, retry }) {
   if (!status) {
@@ -20,35 +21,17 @@ function Summary({ status, error, retry }) {
   }
   const { announcements, withdrawals, events, notable_events: notable, minutes_heard: minutes } = status.last_hour
   // After a gap or a fresh start there is less than an hour of data.
-  const span = minutes >= 58 ? 'the last hour' : `the ${plural(minutes, 'minute')} of data we have`
+  const span = minutes >= 58 ? 'Last hour' : `Last ${plural(minutes, 'minute')}`
   return (
-    <p>
+    <p className="note">
       {status.state === 'learning'
         ? 'The detector has just restarted and reports nothing for the first 15 minutes.'
-        : `${count(announcements + withdrawals)} BGP updates in ${span}. ${plural(events, 'event')} detected, ${count(notable)} of them medium or high severity.`}
+        : `${span}: ${plural(events, 'event')}, ${count(notable)} of them medium or high severity, found in ${millions.format(announcements + withdrawals)} BGP updates.`}
     </p>
   )
 }
 
-function Largest() {
-  const now = useNow()
-  const { data } = useApi('/v1/events?status=open&min_severity=medium&order=impact&limit=5', 20_000)
-  if (!data?.events.length) return null
-  return (
-    <section aria-labelledby="largest">
-      <h2 id="largest">Largest open events</h2>
-      <ul className="plain">
-        {data.events.map((event) => (
-          <li key={event.id}>
-            <Link to={`/event/${event.id}`}>{event.summary}</Link>
-            <p className="note">{outcome(event, now)}{event.network.country && `, ${country(event.network.country)}`}</p>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
-
+/** The pinned network's state, or an offer to pin the visitor's own. */
 function YourNetwork() {
   const pinned = usePinned()
   const now = useNow()
@@ -58,32 +41,15 @@ function YourNetwork() {
 
   if (pinned) {
     return (
-      <section aria-labelledby="you">
-        <h2 id="you">{pinned.name}</h2>
-        <p>
-          {!data ? 'Checking…' : !last ? 'No events recorded.' : last.status === 'open' ? (
-            <>Open event: <Link to={`/event/${last.id}`}>{last.summary}</Link></>
-          ) : (
-            <>No open events. The last was {duration((now - Date.parse(last.started_at)) / 1000)} ago: <Link to={`/event/${last.id}`}>{last.summary}</Link></>
-          )}
-        </p>
-        <p className="card-actions">
-          <Link to={`/as/${pinned.asn}`}>Network page</Link>
-          <button type="button" className="quiet" onClick={() => pin(null)}>Unpin</button>
-        </p>
-      </section>
+      <p>
+        <Link to={`/as/${pinned.asn}`}>{pinned.name}</Link>:{' '}
+        {!data ? 'loading' : !last ? 'no events recorded.' : <><Link to={`/event/${last.id}`}>{headline(last).text}</Link>, {outcome(last, now)}.</>}{' '}
+        <button type="button" className="text" onClick={() => pin(null)}>Unpin</button>
+      </p>
     )
   }
-
-  return (
-    <section aria-labelledby="you">
-      <h2 id="you">Check your network</h2>
-      <Search large label="Name, AS number or IP address" placeholder="Comcast, AS7922, 1.1.1.1" />
-      {guess?.network && (
-        <p>You're on <Link to={`/as/${guess.network.asn}`}>{guess.network.name}</Link>. <button type="button" className="quiet" onClick={() => pin(guess.network)}>Pin</button></p>
-      )}
-    </section>
-  )
+  if (!guess?.network) return null
+  return <p>You're on <Link to={`/as/${guess.network.asn}`}>{guess.network.name}</Link>. <button type="button" className="text" onClick={() => pin(guess.network)}>Pin it here</button></p>
 }
 
 const LEVELS = { medium: 'Medium and high', low: 'All' }
@@ -167,15 +133,20 @@ export function Home() {
   return (
     <div className="page">
       <div className="band">
-      <h1>Live BGP events</h1>
+      <h1>Routing outages and origin changes</h1>
+      <p>Networks use BGP to tell each other how to reach them. This page lists networks whose routes disappeared, moved to another network or keep dropping.</p>
       <Summary status={status.data} error={status.error} retry={status.reload} />
       {picture ? (
         <Activity activity={picture} live={live} stale={status.data?.state === 'offline'} selected={minute} onSelect={setMinute} />
       ) : <div className="activity-wait" />}
       </div>
 
-      <div className="split">
-        <section aria-labelledby="log-title">
+      <div className="strip">
+        <YourNetwork />
+        <p>Follow in a terminal: <code>curl -N &quot;{location.origin}/v1/tail&quot;</code> or use the <Link to="/feed">websocket and API</Link>.</p>
+      </div>
+
+        <section className="events" aria-labelledby="log-title">
           <div className="log-head">
             <h2 id="log-title" ref={title} tabIndex={-1}>{minute ? `Events from ${utcTime(minute)} UTC` : 'Events'}</h2>
             {minute && <button type="button" className="quiet" onClick={showEverything}>Show all</button>}
@@ -216,17 +187,6 @@ export function Home() {
           {!minute && cursor && <button type="button" onClick={loadMore} disabled={more.busy}>{more.busy ? 'Loading' : 'Load older events'}</button>}
           {more.error && <p className="problem" role="alert">{more.error.message}</p>}
         </section>
-        <aside>
-          <YourNetwork />
-          <Largest />
-          <section aria-labelledby="take">
-            <h2 id="take">Event feed</h2>
-            <p>These events as they happen, one per line. No account needed.</p>
-            <Code label="Command to follow the feed">{`curl -N "${location.origin}/v1/tail?last=9"`}</Code>
-            <p className="card-actions"><Link to="/feed">Filters, websocket and API</Link></p>
-          </section>
-        </aside>
-      </div>
     </div>
   )
 }

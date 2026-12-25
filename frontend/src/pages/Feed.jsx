@@ -1,7 +1,7 @@
 import { useCallback, useId, useMemo, useState } from 'react'
 import { request } from '../api.js'
 import { Code } from '../components/Bits.jsx'
-import { Mark } from '../components/Mark.jsx'
+import { KindLine } from '../components/RouteLine.jsx'
 import { feedQuery, KINDS } from '../format.js'
 import { feedAddress, useFeed } from '../live.js'
 import { useTitle } from '../useTitle.js'
@@ -90,7 +90,7 @@ function Console({ query }) {
             <time>{at}</time>
             {message.type === 'event' ? (
               <details>
-                <summary><Mark kind={message.event.kind} severity="low" /> {message.change}: {message.event.summary}</summary>
+                <summary><KindLine kind={message.event.kind} width={24} height={12} /> {message.change}: {message.event.summary}</summary>
                 <pre tabIndex={0}><code>{JSON.stringify(message, null, 2)}</code></pre>
               </details>
             ) : (
@@ -198,7 +198,7 @@ export function Feed() {
             {Object.entries(KINDS).map(([kind, { name }]) => (
               <label key={kind} className="check">
                 <input type="checkbox" checked={form.kinds.includes(kind)} onChange={(event) => setForm({ ...form, kinds: event.target.checked ? [...form.kinds, kind] : form.kinds.filter((k) => k !== kind) })} />
-                <Mark kind={kind} severity="low" /> {name}
+                <KindLine kind={kind} /> {name}
               </label>
             ))}
           </fieldset>

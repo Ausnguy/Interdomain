@@ -11,9 +11,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 ASSETS = Path(__file__).parent / "assets"
 WIDTH, HEIGHT = 1200, 630
-GROUND, LAND, INK = "#f6761f", "#ff9b57", "#ffffff"
-DOT = "#222222"
-GAP = 8.1
+GROUND, LAND, INK, MUTED = "#ffffff", "#efebe8", "#2d2a29", "#5f5a57"
+ORANGE = "#ef7a1a"
+GAP = 6.6
 TURN = math.pi * (3 - math.sqrt(5))
 KINDS = {"visibility_loss": "Visibility loss", "origin_change": "Origin change", "flapping": "Flapping"}
 
@@ -109,8 +109,8 @@ def picture(event: dict) -> bytes:
 
     for x, y in dots((event.get("spread") or {}).get("collectors", {})):
         cx, cy = place(x, y)
-        r = 3.2 * zoom
-        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=DOT)
+        r = 2.7 * zoom
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=ORANGE)
 
     image = image.resize((WIDTH, HEIGHT), Image.LANCZOS)
     # Keep the map clear of the title.
@@ -120,17 +120,17 @@ def picture(event: dict) -> bytes:
     draw = ImageDraw.Draw(image)
 
     size = 54 if len(event["summary"]) < 62 else 42
-    title = _font(size, 800, 118)
+    title = _font(size, 700, 108)
 
     for n, line in enumerate(_wrap(event["summary"], title, WIDTH - 120, 3)):
         draw.text((60, 44 + n * size * 1.16), line, font=title, fill=INK)
 
     small = _font(27, 550)
     when = event["started_at"][:16].replace("T", " ") + " UTC"
-    draw.text((60, HEIGHT - 62), f"{KINDS[event['kind']]}, {when}", font=small, fill=DOT)
-    draw.text((WIDTH - 60, HEIGHT - 62), f"Seen by {event['peers']} peers", font=small, fill=DOT, anchor="ra")
+    draw.text((60, HEIGHT - 62), f"{KINDS[event['kind']]}, {when}", font=small, fill=MUTED)
+    draw.text((WIDTH - 60, HEIGHT - 62), f"Seen by {event['peers']} peers", font=small, fill=MUTED, anchor="ra")
     name = _font(30, 850, 125)
-    draw.text((WIDTH - 60, HEIGHT - 100), "Interdomain", font=name, fill=INK, anchor="ra")
+    draw.text((WIDTH - 60, HEIGHT - 100), "Interdomain", font=name, fill=ORANGE, anchor="ra")
     out = io.BytesIO()
     image.save(out, "PNG", optimize=True)
     return out.getvalue()

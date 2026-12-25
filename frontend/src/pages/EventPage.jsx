@@ -2,9 +2,9 @@ import { Fragment, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useApi } from '../api.js'
 import { Copy, Loading, NetworkLink, Problem } from '../components/Bits.jsx'
-import { Mark } from '../components/Mark.jsx'
+import { RouteLine } from '../components/RouteLine.jsx'
 import { Spread } from '../components/Spread.jsx'
-import { count, duration, KINDS, localTime, outcome, RPKI, utcDay, utcTime } from '../format.js'
+import { count, duration, headline, KINDS, localTime, outcome, RPKI, utcDay, utcTime } from '../format.js'
 import { useNow } from '../useNow.js'
 import { useTitle } from '../useTitle.js'
 
@@ -83,13 +83,18 @@ export function EventPage() {
   return (
     <article className="page event">
       <div className="band">
-        <p className="kind"><Mark kind={event.kind} /> {KINDS[event.kind].name}, <span className={event.status === 'open' ? `open ${event.kind}` : undefined}>{outcome(event, now)}</span></p>
-        <h1>{event.summary}</h1>
-        <p><Copy text={location.href} label="Copy link" /></p>
+        <p className="kind">{KINDS[event.kind].name} <span className={event.status === 'open' ? 'open' : undefined}>{outcome(event, now)}</span> <Copy text={location.href} label="Copy link" /></p>
+        <h1>{headline(event).text}</h1>
+        <figure className="event-line">
+          <RouteLine event={event} width={600} height={30} />
+          <figcaption><span>10 min before</span><span>{utcTime(event.started_at)}</span><span>50 min after</span></figcaption>
+        </figure>
       <dl className="facts">
         <div><dt>Network</dt><dd><NetworkLink network={event.network} withCountry /></dd></div>
         <div><dt>Started</dt><dd><time dateTime={event.started_at} title={localTime(event.started_at)}>{utcTime(event.started_at)} UTC, {utcDay(event.started_at)}</time></dd></div>
         <div><dt>Duration</dt><dd>{duration(event.ended_at ? event.duration_seconds : (now - Date.parse(event.started_at)) / 1000)}</dd></div>
+        {event.kind === 'visibility_loss' && <div><dt>Peers that withdrew it</dt><dd>{count(event.peers)} of {count(Math.max(event.peers, event.peers_usual))}</dd></div>}
+        {event.kind === 'origin_change' && <div><dt>RPKI</dt><dd>{RPKI[event.rpki]}</dd></div>}
         <div><dt>{event.addresses_dark ? 'IPv4 addresses without a route' : 'Prefixes'}</dt><dd>{event.addresses_dark ? count(event.addresses_dark) : `${count(event.prefix_count)}${event.prefixes_usual ? ` of ${count(event.prefixes_usual)}` : ''}`}</dd></div>
       </dl>
       {began && <Spread kind={event.kind} spread={began} usual={event.peers_usual} />}
