@@ -1,12 +1,12 @@
 from contextlib import contextmanager
 import re
 from datetime import datetime, timedelta
-from typing import Any
 
 import psycopg
 from psycopg import sql
 
 from interdomain.config import postgres_dsn
+from interdomain.processing.origins import flatten_path
 from interdomain.processing.rollups import (
     PrefixActivityTracker,
     aggregate_minute_stats,
@@ -75,23 +75,6 @@ SINGLE_INSERT_SQL = """
 ROW_ERRORS = (psycopg.DataError, ValueError, TypeError)
 
 
-def _flatten_path(path: Any) -> list[int] | None:
-    # RIS paths can contain AS_SETs as nested lists, e.g. [64500, [64501, 64502]].
-    # BIGINT[] cannot hold nested lists, so set members are inlined.
-    if not path:
-        return None
-
-    flat: list[int] = []
-
-    for hop in path:
-        if isinstance(hop, list):
-            flat.extend(int(asn) for asn in hop)
-        else:
-            flat.append(int(hop))
-
-    return flat
-
-
 def _row_values(row: dict) -> tuple:
     peer_asn = row.get("peer_asn")
 
@@ -103,7 +86,7 @@ def _row_values(row: dict) -> tuple:
         row.get("collector_region") or "unknown",
         row["prefix"],
         row["event_type"],
-        _flatten_path(row.get("path")),
+        flatten_path(row.get("path")),
         row.get("next_hop"),
     )
 
@@ -211,6 +194,30 @@ def _columns(tuples: list[tuple]) -> list[list]:
     return [list(column) for column in zip(*tuples)]
 
 
+def _already_stored(
+    conn: psycopg.Connection,
+    offsets: dict[tuple[str, int], int],
+) -> bool:
+    """True when this exact batch committed before.
+
+    If the connection drops after COMMIT but before the reply, the caller
+    retries a batch that is already in. Equality, not >=: a recreated topic
+    legitimately starts again from lower offsets.
+    """
+    with conn.cursor() as cur:
+        for (topic, partition), next_offset in offsets.items():
+            cur.execute(
+                "SELECT next_offset FROM kafka_offsets "
+                "WHERE topic = %s AND partition = %s FOR UPDATE",
+                (topic, partition),
+            )
+
+            if cur.fetchone() != (next_offset,):
+                return False
+
+    return True
+
+
 def write_batch(
     conn: psycopg.Connection,
     rows: list[dict],
@@ -228,6 +235,9 @@ def write_batch(
     psycopg.errors.CheckViolation when no partition exists for the rows.
     """
     with conn.transaction():
+        if offsets and _already_stored(conn, offsets):
+            return 0
+
         accepted = _copy_rows(conn, rows) if rows else []
 
         stats = aggregate_minute_stats(accepted)

@@ -20,6 +20,7 @@ from interdomain.config import (
 
 from interdomain.processing.rollups import PrefixActivityTracker
 
+from interdomain.shutdown import stop_on_sigterm
 from interdomain.storage.postgres import (
     connect,
     ensure_partitions,
@@ -74,7 +75,12 @@ def with_retry(db, action, description):
                 raise
 
             print("No bgp_events partition for this hour; creating it...")
-            ensure_partitions(db.get(), PARTITION_HOURS_AHEAD)
+
+            try:
+                ensure_partitions(db.get(), PARTITION_HOURS_AHEAD)
+            except psycopg.OperationalError:
+                db.reset()
+                time.sleep(delay)
 
         except psycopg.OperationalError as exc:
             print(
@@ -108,6 +114,7 @@ def current_lag(consumer) -> int | None:
 
 
 def main():
+    stop_on_sigterm()
     db = Database()
     tracker = PrefixActivityTracker()
 

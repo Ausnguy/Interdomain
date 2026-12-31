@@ -58,3 +58,15 @@ def test_delivery_stats_count_success_and_failure():
     assert stats.delivered == 2
     assert stats.failed == 1
     assert stats.last_error == "broker down"
+
+
+def test_every_collector_gets_exactly_one_connection():
+    from interdomain.ingestion.ripe_client import split_hosts
+
+    hosts = [f"rrc{n:02d}.ripe.net" for n in range(27)]
+    groups = split_hosts(hosts, 4)
+    assert sorted(h for g in groups for h in g) == hosts
+    assert max(map(len, groups)) - min(map(len, groups)) <= 1
+    # The two busiest never share.
+    assert not any({"rrc25.ripe.net", "rrc01.ripe.net"} <= set(g) for g in groups)
+    assert split_hosts(["rrc01"], 4) == [["rrc01"]]

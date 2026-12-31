@@ -1,7 +1,7 @@
 import json
 from typing import Any, Callable, Iterable
 
-from confluent_kafka import Consumer, KafkaError, KafkaException, Producer
+from confluent_kafka import OFFSET_END, Consumer, KafkaError, KafkaException, Producer
 
 from interdomain.config import (
     KAFKA_BGP_TOPIC,
@@ -137,6 +137,30 @@ def create_consumer(
 
     consumer.subscribe([KAFKA_BGP_TOPIC], on_assign=on_assign)
 
+    return consumer
+
+
+def create_detector_consumer() -> Consumer:
+    """The detector reads independently of the database writer and always
+    starts at the newest message: old updates say nothing about now."""
+    consumer = Consumer(
+        {
+            "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
+            "group.id": "interdomain-detector",
+            "auto.offset.reset": "latest",
+            "enable.auto.commit": False,
+            "fetch.wait.max.ms": 200,
+            "queued.max.messages.kbytes": 65_536,
+        }
+    )
+
+    def on_assign(consumer, partitions):
+        for partition in partitions:
+            partition.offset = OFFSET_END
+
+        consumer.assign(partitions)
+
+    consumer.subscribe([KAFKA_BGP_TOPIC], on_assign=on_assign)
     return consumer
 
 

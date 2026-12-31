@@ -1,12 +1,34 @@
 # Roadmap
 
-Compiled from read-only audits and research. Web-sourced claims (free-tier terms, pricing, paper results) are
-second-hand and need checking against official pages. Effort is rough, for one developer working part-time.
+Free-tier terms, prices and paper results below still need checking against official pages. Time estimates
+assume one person working part-time.
+
+## Where it stands (December 2026)
+
+Phases 0 to 3 are done. The pipeline can be restarted safely, everything runs in
+containers, the API has keys, rate limits and a resumable feed, and events are
+checked against RIPE and RPKI data. Two things differ from the plan below: detection lives in its own process
+instead of the database writer, and the baseline comes from RIPE's RIS whois dump.
+
+Before release:
+
+- Ask the RIPE NCC about running a public service on RIS Live (docs/deploy.md).
+- Choose the machine and the domain. Nightly backup of keys and events.
+- Watch the feed for a week and tune the thresholds on what was wrong.
+
+After that:
+
+1. Current state of any prefix, not only of the broken ones.
+2. What events of the same minute have in common, such as a shared upstream.
+3. The raw updates behind an event.
+4. Webhooks for a watched network.
+
+Phase 4 (explainer) and phase 5 (history layer) are unchanged.
 
 ## Goal
 
 A BGP observability platform that detects hijacks and leaks and explains them, built on a real streaming data
-stack. Prior art exists (BGPalerter, ARTEMIS, Cloudflare Radar, and the BEAR paper), so the distinct angles are:
+stack. BGPalerter, ARTEMIS, Cloudflare Radar and the BEAR paper already cover parts of this. What this project adds:
 
 1. An explainer for detected events (BEAR-style path analysis plus RAG over RFCs and postmortems), with an
    evaluation set built from known incidents.
@@ -54,7 +76,7 @@ stack. Prior art exists (BGPalerter, ARTEMIS, Cloudflare Radar, and the BEAR pap
 
 ## Phase 3: Detection (about 2-3 weeks)
 
-Today there is no hijack detection: only per-minute counts and fixed withdrawal thresholds.
+At the time of planning there were only per-minute counts and fixed withdrawal thresholds.
 
 1. `bgp_alerts` table and a detector worker; move all thresholds server-side.
 2. Preserve AS_SET boundaries in stored paths so origin extraction is unambiguous.
@@ -102,7 +124,6 @@ Today there is no hijack detection: only per-minute counts and fixed withdrawal 
 - Verify: Oracle free allowance, Databricks Free token support, student-pack credits, AWS credit terms and
   expiry, BEAR results.
 - Skills coverage vs. data-engineering job postings: SQL, Python, Kafka, Spark, Airflow, dbt, Databricks, AWS,
-  Terraform and Docker are covered by this plan. Snowflake, Azure and GCP are deliberately skipped; one cloud
-  used well beats three used thinly.
-- The README still describes only the v1 pipeline; update it as phases land.
+  Terraform and Docker are covered by this plan. Snowflake, Azure and GCP are skipped so there is time to
+  learn one cloud properly.
 - Late events: rollups key on `observed_at`, raw partitions on `inserted_at`.

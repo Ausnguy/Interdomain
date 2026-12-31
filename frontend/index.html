@@ -3,24 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#15181c" media="(prefers-color-scheme: dark)" />
-    <meta
-      name="description"
-      content="Real-time Internet routing observability from RIPE RIS BGP data."
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
-    />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="description" content="Live BGP events from RIPE RIS: networks losing visibility, origin changes and flapping routes, on a page or over a websocket." />
+    <meta property="og:title" content="Interdomain" />
+    <meta property="og:description" content="Live BGP events: visibility loss, origin changes and flapping routes." />
+    <meta property="og:type" content="website" />
     <title>Interdomain</title>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>This page needs JavaScript. The same data is available as JSON at /v1/events.</noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

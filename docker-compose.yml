@@ -1,29 +1,56 @@
 # Local development only needs postgres and kafka:
 #   docker compose up -d postgres kafka
-# The full stack (migrations, producer, consumer, maintenance, API, web) is
-# behind the "app" profile:
+# The full stack is behind the "app" profile:
 #   docker compose --profile app up -d --build
-x-app: &app
-  build: .
-  image: interdomain-app
-  profiles: [app]
+#
+# Nothing is reachable from outside this machine. To publish the site, put a
+# TLS proxy or tunnel in front of `web` (see docs/deploy.md).
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
+x-hardened: &hardened
   restart: unless-stopped
-  environment:
-    # Inside the compose network the services are reached by name, not localhost.
-    POSTGRES_HOST: postgres
-    POSTGRES_PORT: "5432"
-    POSTGRES_DB: ${POSTGRES_DB:-interdomain}
-    POSTGRES_USER: ${POSTGRES_USER:-interdomain}
-    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-    KAFKA_BGP_TOPIC: bgp-updates
-    RAW_RETENTION_HOURS: ${RAW_RETENTION_HOURS:-2}
-    ROLLUP_RETENTION_DAYS: ${ROLLUP_RETENTION_DAYS:-7}
+  logging: *logging
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 200
+
+x-app: &app
+  <<: *hardened
+  build: .
+  image: ${APP_IMAGE:-interdomain-app}
+  profiles: [app]
+  mem_limit: 512m
+  networks: [data]
+
+x-worker-env: &worker-env
+  # Inside the compose network the services are reached by name, not localhost.
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-interdomain}
+  POSTGRES_USER: ${POSTGRES_USER:-interdomain}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  KAFKA_BGP_TOPIC: bgp-updates
+  RIPE_WS_URL: ${RIPE_WS_URL:-wss://ris-live.ripe.net/v1/ws/?client=interdomain}
+  RIPE_CONNECTIONS: ${RIPE_CONNECTIONS:-4}
+  RAW_RETENTION_HOURS: ${RAW_RETENTION_HOURS:-2}
+  ROLLUP_RETENTION_DAYS: ${ROLLUP_RETENTION_DAYS:-7}
+  DETECTOR_WARMUP_SECONDS: ${DETECTOR_WARMUP_SECONDS:-900}
+  REFERENCE_DIR: /reference
 
 services:
   postgres:
-    image: postgres:17
-    container_name: interdomain-postgres
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 4g
+    shm_size: 512m
+    command: ["postgres", "-c", "shared_buffers=1GB", "-c", "max_wal_size=8GB", "-c", "wal_compression=on"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-interdomain}
       POSTGRES_USER: ${POSTGRES_USER:-interdomain}
@@ -33,21 +60,28 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       # Localhost only: nothing else on the network can reach the database.
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    # `outside` only so the port above works; nothing else is reachable by it.
+    networks: [data, outside]
     volumes:
       - interdomain_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U interdomain -d interdomain"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   kafka:
-    image: apache/kafka:4.3.1
-    container_name: interdomain-kafka
+    image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 2g
+    networks: [data, outside]
 
     ports:
-      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
 
     environment:
       KAFKA_NODE_ID: 1
@@ -55,7 +89,7 @@ services:
 
       KAFKA_LISTENERS: PLAINTEXT_HOST://0.0.0.0:9092,PLAINTEXT_DOCKER://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
 
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT_HOST://localhost:9092,PLAINTEXT_DOCKER://kafka:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT_HOST://localhost:${KAFKA_PORT:-9092},PLAINTEXT_DOCKER://kafka:29092
 
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,PLAINTEXT_DOCKER:PLAINTEXT
 
@@ -68,23 +102,26 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
 
-      # RIS Live produces ~3k msg/s; keep about as much as Postgres retains.
+      # Whichever comes first. The byte cap is what protects the disk.
       KAFKA_LOG_RETENTION_HOURS: 6
+      KAFKA_LOG_RETENTION_BYTES: 21474836480
+      KAFKA_LOG_SEGMENT_BYTES: 268435456
 
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"
+          "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list >/dev/null 2>&1"
         ]
       interval: 10s
       timeout: 10s
       retries: 10
 
+  # Prototype, not part of the site. Start it by hand: --profile spark
   spark:
+    profiles: [spark]
+    networks: [data]
     image: spark:4.2.0-java21-python3
-    container_name: interdomain-spark
-
     working_dir: /opt/interdomain
 
     environment:
@@ -92,7 +129,9 @@ services:
       KAFKA_TOPIC: bgp-updates
 
     volumes:
-      - .:/opt/interdomain:ro
+      # Only code: never mount the folder that holds .env.
+      - ./spark:/opt/interdomain/spark:ro
+      - ./src:/opt/interdomain/src:ro
 
     depends_on:
       kafka:
@@ -106,62 +145,120 @@ services:
       - org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0
       - /opt/interdomain/spark/bgp_stream.py
 
-  # One-shot: creates or upgrades the tables, then exits. Everything else waits for it.
+  # One-shot: creates or upgrades the tables and the API's login, then exits.
   migrate:
     <<: *app
     restart: "no"
     command: ["python", "scripts/init_db.py"]
+    environment:
+      <<: *worker-env
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?Set API_DB_PASSWORD in .env}
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres: {condition: service_healthy}
 
   api:
     <<: *app
-    command: ["uvicorn", "interdomain.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    # One process on purpose: rate limits and the feed's fan-out live in memory.
+    # Only `web` can reach this port, so its X-Forwarded-For can be trusted.
+    command:
+      - uvicorn
+      - interdomain.api.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --proxy-headers
+      - --forwarded-allow-ips=*
+      - --no-access-log
+      - --no-server-header
+      # Open streams never finish by themselves.
+      - --timeout-graceful-shutdown=5
+      # At "info" uvicorn writes down the address of every websocket.
+      - --log-level=warning
+      - --ws-max-size=16384
+      - --ws-ping-interval=20
+      - --ws-ping-timeout=20
+      - --limit-concurrency=1000
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-interdomain}
+      # The API never gets the owner's password.
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?Set API_DB_PASSWORD in .env}
+      SITE_ORIGINS: ${SITE_ORIGINS:-http://127.0.0.1:8080,http://localhost:8080}
+    networks: [data, app]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      migrate: {condition: service_completed_successfully}
 
   producer:
     <<: *app
     command: ["python", "scripts/run_producer.py"]
+    environment: *worker-env
+    networks: [data, outside]
     depends_on:
-      kafka:
-        condition: service_healthy
+      kafka: {condition: service_healthy}
 
   consumer:
     <<: *app
     command: ["python", "scripts/run_consumer.py"]
+    environment: *worker-env
+    mem_limit: 1g
     depends_on:
-      kafka:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
+      kafka: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+
+  # Turns the stream into events. Holds the whole routing baseline in memory.
+  detector:
+    <<: *app
+    command: ["python", "scripts/run_detector.py"]
+    environment: *worker-env
+    # 1.3 GB, and the baseline twice for a moment when it is renewed.
+    mem_limit: 4g
+    networks: [data, outside]
+    volumes:
+      - interdomain_reference:/reference
+    depends_on:
+      kafka: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
 
   maintenance:
     <<: *app
     command: ["python", "scripts/run_maintenance.py"]
+    environment: *worker-env
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      migrate: {condition: service_completed_successfully}
 
-  # Static dashboard plus a reverse proxy for /api. Localhost only: put a
-  # tunnel or TLS proxy in front of it to expose it.
+  # The site, plus a reverse proxy for the API.
   web:
+    <<: *hardened
     build: ./frontend
-    image: interdomain-web
+    image: ${WEB_IMAGE:-interdomain-web}
     profiles: [app]
-    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      # Address of the proxy in front of this container, if there is one. Only
+      # that address may tell us who the visitor is.
+      TRUSTED_PROXY: ${TRUSTED_PROXY:-127.0.0.1}
+      REAL_IP_HEADER: ${REAL_IP_HEADER:-CF-Connecting-IP}
+    tmpfs: [/tmp, "/etc/nginx/conf.d:uid=101,gid=101"]
+    networks: [app, outside]
     ports:
-      - "127.0.0.1:8080:80"
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
     depends_on:
-      api:
-        condition: service_healthy
+      api: {condition: service_healthy}
+
+networks:
+  # Database and Kafka. No way out to the internet, and the website container
+  # is not on it.
+  data:
+    internal: true
+  app:
+    internal: true
+  outside:
 
 volumes:
   interdomain_postgres_data:
+  interdomain_reference:

@@ -3,7 +3,10 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
-.env
+# Secrets, under any name. Only the example is committed.
+.env*
+*.env
+!.env.example
 .vscode/
 .idea/
 .DS_Store
@@ -15,3 +18,8 @@ data/processed/
 htmlcov/
 *.log
 logs/
+data/reference/
+node_modules/
+.claude/worktrees/
+# OneDrive's conflict copies from another machine
+*-AsusLaptop*

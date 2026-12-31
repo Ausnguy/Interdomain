@@ -13,9 +13,10 @@ Write-Host "Starting Interdomain infrastructure..."
 Set-Location $Root
 
 $Services = @("postgres", "kafka")
-if ($Spark) { $Services += "spark" }
+$Profiles = @()
+if ($Spark) { $Services += "spark"; $Profiles = @("--profile", "spark") }
 
-docker compose up -d @Services
+docker compose @Profiles up -d @Services
 
 Write-Host "Waiting for infrastructure..."
 Start-Sleep -Seconds 8
@@ -31,6 +32,12 @@ Start-Process powershell.exe -ArgumentList `
     "-NoExit",
     "-Command",
     "cd '$Root'; & '$VenvPython' scripts\run_consumer.py"
+
+Write-Host "Starting detector (listens for 15 minutes before it says anything)..."
+Start-Process powershell.exe -ArgumentList `
+    "-NoExit",
+    "-Command",
+    "cd '$Root'; & '$VenvPython' scripts\run_detector.py"
 
 Write-Host "Starting maintenance (prefix counts, partitions, retention)..."
 Start-Process powershell.exe -ArgumentList `
@@ -52,9 +59,9 @@ Start-Process powershell.exe -ArgumentList `
 
 Write-Host ""
 Write-Host "Interdomain started."
-Write-Host "Dashboard: http://localhost:5173"
-Write-Host "API Docs:  http://127.0.0.1:8000/docs"
+Write-Host "Site: http://127.0.0.1:5173"
+Write-Host "API:  http://127.0.0.1:8000/openapi.json"
 Write-Host ""
 if ($Spark) {
-    Write-Host "Spark logs: docker compose logs -f spark"
+    Write-Host "Spark logs: docker compose --profile spark logs -f spark"
 }
